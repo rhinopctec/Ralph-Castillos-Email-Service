@@ -18,7 +18,9 @@ jobs:
       matrix:
         include:
           - {case: default domain, domain: rhinopctec.pro}
-          - {case: other domain, domain: example.test, settings: MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none}
+          - {case: other domain, domain: example.test, 
+             brand: Ralph Castillo's Email Service, logo: ralph-castillo.png,
+             settings: 'MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none MAIL_BRAND="Ralph Castillo''s Email Service" MAIL_LOGO=https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/branding/ralph-castillo.png'}
           - {case: upgrade, domain: rhinopctec.pro}
           - {case: with relay, domain: rhinopctec.pro, settings: "MAIL_RELAY=relay.example.test:587 RELAY_USER='a$b' RELAY_PASSWORD=secret"}
           - {case: through Cloudflare, domain: rhinopctec.pro, settings: MAIL_INBOUND=rhinomail-inbound.rhinopctec.pro}
@@ -52,7 +54,7 @@ jobs:
         if: matrix.case == 'other domain'
         run: |
           if sudo docker inspect rhinomail-webmail >/dev/null 2>&1; then exit 1; fi
-          cat install.sh | sudo WEBMAIL_PORT=8895 bash
+          cat install.sh | sudo WEBMAIL_PORT=8895 MAIL_LOGO=branding/ralph-castillo.png bash
       - name: Another domain gets its own Worker, so that two servers can share a Cloudflare account
         if: matrix.case == 'other domain'
         run: |
@@ -70,13 +72,20 @@ jobs:
             if [ ${{ matrix.domain }} = rhinopctec.pro ]; then grep -qF "$user@rhinopctec.pro" <<< "$list"
             elif grep -qF "$user@" <<< "$list"; then exit 1; fi
           done
-      - name: Webmail carries the RhinoMail name and logo
+      - name: Webmail carries the right name and logo
+        env:
+          BRAND: ${{ matrix.brand || 'RhinoMail' }}
+          LOGO: branding/${{ matrix.logo || 'logo-128.png' }}
         run: |
           page=$(curl -fsS http://127.0.0.1:8895/)
-          grep -o '<title>.*</title>' <<< "$page" | tee /dev/stderr | grep -q RhinoMail
+          grep -o '<title>.*</title>' <<< "$page" | sed "s/&#0*39;/'/g" | tee /dev/stderr | grep -qF "$BRAND"
           logo=$(grep -oE 'src="[^"]*rhinomail.png[^"]*"' <<< "$page" | head -1 | cut -d'"' -f2)
-          curl -fsS "http://127.0.0.1:8895/${logo#/}" | cmp - branding/logo-128.png
-          curl -fsS "http://127.0.0.1:8895/favicon.ico" | file - | tee /dev/stderr | grep -q '128x128'
+          curl -fsS "http://127.0.0.1:8895/${logo#/}" | cmp - "$LOGO"
+          size=$(file "$LOGO" | grep -oE '[0-9]+ x [0-9]+' | tr -d ' ')
+          curl -fsS "http://127.0.0.1:8895/favicon.ico" | file - | tee /dev/stderr | grep -q "$size"
+      - name: A logo that is not a small square PNG is refused
+        if: matrix.case == 'other domain'
+        run: "! sudo MAIL_LOGO=README.md bash install.sh"
       - name: Wrong passwords ban an outsider but never lock everybody out of webmail
         run: |
           sudo docker exec rhinomail cat /etc/fail2ban/jail.d/docker-network.local

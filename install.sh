@@ -15,6 +15,8 @@
 #   MAIL_RELAY       send outgoing mail through a relay service, e.g. smtp.example.net:587 ("none" turns it off)
 #   RELAY_USER, RELAY_PASSWORD   sign-in for the relay service
 #   WEBMAIL_PORT     port for webmail in a browser (default: 8895; "none" turns webmail off)
+#   MAIL_BRAND       name shown in webmail (default: RhinoMail)
+#   MAIL_LOGO        logo for webmail: a file or https:// address of a square PNG, up to 256 pixels ("none": RhinoMail's)
 #   MAIL_INBOUND     receive mail through Cloudflare instead of an open port 25: the tunnel hostname that points to
 #                    port 8896 of this server, e.g. rhinomail-inbound.rhinopctec.pro ("none" turns it off). See README.
 #   INBOUND_PORT     another port for that (default: 8896)
@@ -83,9 +85,31 @@ check_ports() {
   done
 }
 
-# Unpacks branding/logo-128.png, and the same picture as a browser tab icon.
+# Prints the width of a square PNG of at most 256 pixels, and fails for anything else
+png_width() {
+  local b
+  read -ra b < <(od -An -v -tu1 -N24 "$1" | tr -s ' \n' ' '; echo)
+  [ "${b[*]:0:8}" = "137 80 78 71 13 10 26 10" ] && [ "${b[*]:16:4}" = "${b[*]:20:4}" ] || return 1
+  local width=$(((b[16] << 24) + (b[17] << 16) + (b[18] << 8) + b[19]))
+  [ "$width" -ge 16 ] && [ "$width" -le 256 ] && echo "$width"
+}
+
+# Keeps the logo given with MAIL_LOGO for this run and later ones
+save_logo() {
+  local new=data/webmail/logo.new
+  mkdir -p data/webmail
+  if [ "$logo" = none ]; then rm -f data/webmail/logo.png; return; fi
+  case $logo in
+    https://*) curl -fsSL --max-time 60 -o $new "$logo" || die "The logo could not be downloaded from $logo" ;;
+    *) cp -- "$logo" $new || die "MAIL_LOGO: cannot read $logo" ;;
+  esac
+  png_width $new >/dev/null || { rm -f $new; die "MAIL_LOGO must be a square PNG picture of 16 to 256 pixels."; }
+  mv $new data/webmail/logo.png
+}
+
+# Unpacks branding/logo-128.png or takes the saved logo, and makes a browser tab icon of the same picture.
 write_logo() {
-  local out=data/webmail/branding size
+  local out=data/webmail/branding size width
   base64 -d > $out/rhinomail.png <<'LOGO'
 iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAAAXNSR0IArs4c6QAAAARnQU1BAACx
 jwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAADgoSURBVHhe7V0FdFTX8w7EHXcppYVSrLhUgUIp
@@ -343,9 +367,13 @@ CsWJTCbTM5PJtEgpVdwor0QjTgtKqYFKqVNKqefGL5VCiUtKqTClVKBSahiAj4zySTJiTlkpVTQ8
 PPx7lhgppXyVUtcjAg8pnHAcajKZ9iil5oSHh3dTSpUODQ11NsojrvR/YB0Gv5yA4MIAAAAASUVO
 RK5CYII=
 LOGO
+  [ ! -s data/webmail/logo.png ] || cp data/webmail/logo.png $out/rhinomail.png
+  chmod 644 $out/rhinomail.png
   size=$(stat -c %s $out/rhinomail.png)
+  width=$(printf '\\x%02x' $(($(png_width $out/rhinomail.png) & 255)))   # an icon file writes 256 as 0
   {
-    printf '\0\0\1\0\1\0\200\200\0\0\1\0\40\0'
+    # shellcheck disable=SC2059
+    printf "\\0\\0\\1\\0\\1\\0$width$width\\0\\0\\1\\0\\40\\0"
     # shellcheck disable=SC2059
     printf "$(printf '\\x%02x' $((size & 255)) $((size >> 8 & 255)) $((size >> 16)))\\0\\26\\0\\0\\0"
     cat $out/rhinomail.png
@@ -360,7 +388,7 @@ write_webmail_config() {
   cat > data/webmail/config/custom.php <<PHP
 <?php
 \$config['des_key'] = '$(cat $key)';
-\$config['product_name'] = 'RhinoMail';
+\$config['product_name'] = '${brand//\'/\\\'}';
 \$config['skin_logo'] = '/images/rhinomail.png';
 \$config['imap_conn_options'] = ['ssl' => [$tls_options]];
 \$config['smtp_conn_options'] = ['ssl' => [$tls_options]];
@@ -471,6 +499,8 @@ YAML
   webmail:
     image: $WEBMAIL
     container_name: rhinomail-webmail
+    labels:
+      rhinomail.branding: "$(cat data/webmail/branding/* | cksum | cut -d' ' -f1)"   # a new logo restarts the container
     environment:
       ROUNDCUBEMAIL_DEFAULT_HOST: ssl://$host
       ROUNDCUBEMAIL_DEFAULT_PORT: 993
@@ -861,7 +891,7 @@ DNS
 }
 
 main() {
-  local dir host email domain tls relay relay_user webmail_port inbound inbound_port worker users user passwords="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+  local dir host email domain tls relay relay_user webmail_port inbound inbound_port worker brand logo users user passwords="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
   umask 022
   check_docker
   dir=$HOME/docker/rhinomail
@@ -930,6 +960,11 @@ main() {
       worker=${worker%-}
     fi
   fi
+  brand=${MAIL_BRAND:-$(saved brand)}
+  brand=${brand:-RhinoMail}
+  [[ ${#brand} -le 60 && $brand != *[[:cntrl:]\\\<\>]* ]] || die "MAIL_BRAND can have up to 60 characters, without < > or \\."
+  logo=${MAIL_LOGO:-}
+  case $logo in ''|none|https://*) ;; *) logo=$(realpath -m -- "$logo") ;; esac
   [ -z "${CF_WORKERS_TOKEN:-}" ] || [ -n "$inbound" ] || die "Set MAIL_INBOUND too."
 
   # --- Install or update ------------------------------------------------------
@@ -941,8 +976,9 @@ main() {
   chmod 700 data/secrets
   [ -z "${RELAY_PASSWORD:-}" ] || (umask 077; printf '%s' "$RELAY_PASSWORD" > data/config/relay-password)
   [ -z "$inbound" ] || write_inbound
-  write_files
+  [ -z "$logo" ] || save_logo
   [ -z "$webmail_port" ] || write_webmail_config
+  write_files
   say "Downloading"
   docker compose pull
   make_certificate
@@ -950,10 +986,11 @@ main() {
   start
   write_dns_records
   printf '%s\n' "host=$host" "email=$email" "tls=$tls" "relay=$relay" "relay_user=$relay_user" \
-    "webmail_port=$remember_port" "users_added=yes" "inbound=$inbound" "inbound_port=$inbound_port" "worker=$worker" > settings
+    "webmail_port=$remember_port" "users_added=yes" "inbound=$inbound" "inbound_port=$inbound_port" "worker=$worker" \
+    "brand=$brand" > settings
   [ -z "${CF_WORKERS_TOKEN:-}" ] || deploy_worker
 
-  say "RhinoMail is running"
+  say "$brand is running"
   cat <<DONE
 
   Folder            $dir

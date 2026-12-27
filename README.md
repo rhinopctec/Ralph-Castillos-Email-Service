@@ -44,6 +44,9 @@ That address is **not encrypted**, so use it only on a network you trust, and do
 To use webmail from anywhere, publish it over HTTPS with a Cloudflare tunnel: add a public hostname such as
 `webmail.rhinopctec.pro` that points to `http://<server-ip>:8895`, and protect it with an Access application.
 
+**Your own name and logo:** add `MAIL_BRAND="Your Company Mail" MAIL_LOGO=https://example.com/logo.png` when installing. The
+logo must be a square PNG of up to 256 pixels; a file on the server works too. Both are remembered.
+
 ## Receive mail through Cloudflare, without open ports
 
 A tunnel cannot carry normal mail delivery (port 25). Instead, Cloudflare Email Routing receives your mail, and a small
