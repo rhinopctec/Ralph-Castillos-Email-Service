@@ -21,6 +21,7 @@ jobs:
           - {case: other domain, domain: example.test, settings: MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none}
           - {case: upgrade, domain: rhinopctec.pro}
           - {case: with relay, domain: rhinopctec.pro, settings: "MAIL_RELAY=relay.example.test:587 RELAY_USER='a$b' RELAY_PASSWORD=secret"}
+          - {case: through Cloudflare, domain: rhinopctec.pro, settings: MAIL_INBOUND=rhinomail-inbound.rhinopctec.pro}
     env:
       DIR: /root/docker/rhinomail
     steps:
@@ -88,6 +89,22 @@ jobs:
           echo "$banned"
           grep -qF "$me" <<< "$banned"
           python3 tests/webmail_test.py http://127.0.0.1:8895 admin@${{ matrix.domain }} test-only-password
+      - name: Mail comes in through the Cloudflare Worker
+        if: matrix.case == 'through Cloudflare'
+        run: |
+          sudo cp -r $DIR/data/inbound/worker worker && sudo chown -R "$USER" worker
+          node=$(sed -n 's/^NODE=//p' install.sh) wrangler=$(sed -n 's/^WRANGLER=//p' install.sh)
+          run=(docker run --rm --network host -e CI=1 -e WRANGLER_SEND_METRICS=false -v "$PWD/worker:/worker" -w /worker)
+          "${run[@]}" "$node" npx --yes "$wrangler" deploy --dry-run --secrets-file secrets.json
+          export SECRET=$(jq -r .SECRET worker/secrets.json)
+          echo "SECRET=$SECRET" > worker/.dev.vars
+          "${run[@]}" -d --name worker "$node" npx --yes "$wrangler" dev --port 8787 --test-scheduled \
+            --var ENDPOINT:http://127.0.0.1:8896/
+          timeout 120 bash -c 'until curl -s -o /dev/null http://127.0.0.1:8787/; do sleep 2; done'
+          python3 tests/inbound_test.py admin@${{ matrix.domain }} test-only-password
+      - name: Cloudflare route log
+        if: always() && matrix.case == 'through Cloudflare'
+        run: docker logs --tail 80 worker; sudo docker logs --tail 40 rhinomail-inbound; sudo docker exec rhinomail postconf -M 2525/inet
       - name: Relay settings reach the mail server
         if: matrix.case == 'with relay'
         run: |

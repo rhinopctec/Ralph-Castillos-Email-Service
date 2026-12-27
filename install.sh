@@ -15,6 +15,11 @@
 #   MAIL_RELAY       send outgoing mail through a relay service, e.g. smtp.example.net:587 ("none" turns it off)
 #   RELAY_USER, RELAY_PASSWORD   sign-in for the relay service
 #   WEBMAIL_PORT     port for webmail in a browser (default: 8895; "none" turns webmail off)
+#   MAIL_INBOUND     receive mail through Cloudflare instead of an open port 25: the tunnel hostname that points to
+#                    port 8896 of this server, e.g. rhinomail-inbound.rhinopctec.pro ("none" turns it off). See README.
+#   INBOUND_PORT     another port for that (default: 8896)
+#   CF_WORKERS_TOKEN Cloudflare token with "Edit Cloudflare Workers" permission: installs the Worker (not stored)
+#   CF_ACCOUNT_ID    only needed when that token can use more than one Cloudflare account
 #   MAIL_DIR         install folder (default: ~/docker/rhinomail)
 #   e.g.  curl -fsSL <url> | CF_API_TOKEN=... bash
 #
@@ -24,6 +29,9 @@ set -euo pipefail
 IMAGE=ghcr.io/docker-mailserver/docker-mailserver:18
 CERTBOT=certbot/dns-cloudflare:latest
 WEBMAIL=roundcube/roundcubemail:1.7.x-apache
+PYTHON=python:3.14-alpine
+NODE=node:24-slim
+WRANGLER=wrangler@4.177.0
 CONFIG=/tmp/docker-mailserver
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -63,7 +71,11 @@ check_ports() {
   fi
   if [ -n "$webmail_port" ] && { ! is_running webmail || [ "$webmail_port" != "$(saved webmail_port)" ]; }; then
     [ -z "$(ss -Hltn "sport = :$webmail_port")" ] ||
-      die "Port $webmail_port is already in use. Pick another one for webmail, e.g. WEBMAIL_PORT=8896"
+      die "Port $webmail_port is already in use. Pick another one for webmail, e.g. WEBMAIL_PORT=8899"
+  fi
+  if [ -n "$inbound" ] && { ! is_running inbound || [ "$inbound_port" != "$(saved inbound_port)" ]; }; then
+    [ -z "$(ss -Hltn "sport = :$inbound_port")" ] ||
+      die "Port $inbound_port is already in use. Pick another one, e.g. INBOUND_PORT=8898"
   fi
   for port in "${ports[@]}"; do
     [ -z "$(ss -Hltn "sport = :$port")" ] ||
@@ -377,6 +389,7 @@ POSTMASTER_ADDRESS=postmaster@$domain
 SPOOF_PROTECTION=1
 ENABLE_FAIL2BAN=1
 RSPAMD_LEARN=1
+RHINOMAIL_INBOUND=${inbound:+yes}
 ENV
     if [ "$tls" = selfsigned ]; then
       printf 'SSL_TYPE=manual\nSSL_CERT_PATH=%s/ssl/cert.pem\nSSL_KEY_PATH=%s/ssl/key.pem\n' "$CONFIG" "$CONFIG"
@@ -403,6 +416,14 @@ while read -r _ net _ _ _ _ _ mask _; do
   nets+=" $((16#${net:6:2})).$((16#${net:4:2})).$((16#${net:2:2})).$((16#${net:0:2}))/$bits"
 done < /proc/net/route
 printf '[DEFAULT]\nignoreip = 127.0.0.1/8%s\n' "$nets" > /etc/fail2ban/jail.d/docker-network.local
+
+# Mail that arrives through Cloudflare: an extra door on port 2525, not published, that accepts the real sender's
+# address from the inbound container, so that spam checks look at the sender and not at the container.
+if [ "$RHINOMAIL_INBOUND" = yes ]; then
+  nets=${nets# }
+  postconf -M '2525/inet=2525 inet n - n - - smtpd'
+  postconf -P '2525/inet/syslog_name=postfix/inbound' "2525/inet/smtpd_authorized_xclient_hosts=${nets// /,}"
+fi
 PATCH
   fi
 
@@ -470,6 +491,31 @@ YAML
       start_period: 60s
 YAML
     fi
+    if [ -n "$inbound" ]; then
+      cat <<YAML
+
+  inbound:   # takes mail from the Cloudflare Worker and hands it to the mail server
+    image: $PYTHON
+    container_name: rhinomail-inbound
+    command: ["python", "-u", "/receiver.py"]
+    env_file: data/inbound/secret.env
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    labels:
+      rhinomail.version: "$(cksum < data/inbound/receiver.py | cut -d' ' -f1)"   # a new script restarts the container
+    ports:
+      - "$inbound_port:8000"
+    volumes:
+      - ./data/inbound/receiver.py:/receiver.py:ro
+    restart: always
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/', timeout=3)"]
+      interval: 10s
+      start_period: 20s
+YAML
+    fi
     if [ "$tls" != selfsigned ]; then
       cat <<YAML
 
@@ -519,6 +565,222 @@ offline_setup() {
   docker run --rm -v "$PWD/data/config:$CONFIG" "$IMAGE" setup "$@" </dev/null
 }
 
+# The two halves of receiving through Cloudflare: a Worker there, and a small receiver here.
+write_inbound() {
+  local secret
+  mkdir -p data/inbound/worker
+  chmod 755 data/inbound
+  [ -s data/inbound/secret.env ] ||
+    (umask 077; echo "INBOUND_SECRET=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" > data/inbound/secret.env)
+  secret=$(sed -n 's/^INBOUND_SECRET=//p' data/inbound/secret.env)
+  (umask 077; printf '{"SECRET": "%s"}\n' "$secret" > data/inbound/worker/secrets.json)
+
+  cat > data/inbound/receiver.py <<'PYTHON'
+"""Takes mail from the RhinoMail Cloudflare Worker over HTTP and hands it to the mail server.
+
+The answer's X-RhinoMail header tells the Worker what happened: delivered, refused (for good) or deferred (try later).
+"""
+import hmac, ipaddress, os, re, smtplib, socket
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
+
+SECRET = "Bearer " + os.environ["INBOUND_SECRET"]
+MAX_SIZE = 30_000_000
+ADDRESS = re.compile(r"[^\s<>\x00-\x1f\x7f]+@[^\s<>@\x00-\x1f\x7f]+")
+HOSTNAME = re.compile(r"(?=.{4,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9-]{2,63}")
+
+
+def real_sender(message):
+    """The server that gave this mail to Cloudflare, from the Received line that Cloudflare put on top.
+
+    Only the first Received line counts. The sender can write anything in the ones below it.
+    """
+    head = re.split(rb"\r?\n\r?\n", message, maxsplit=1)[0].decode("latin-1")
+    head = re.sub(r"\r?\n[ \t]+", " ", head)
+    line = re.search(r"^Received:(.*)$", head, re.I | re.M)
+    found = line and re.match(r"\s*from\s+(\S+)\s+\(([^)]*)\)\s+by\s+cloudflare-email\.\w+\s", line[1], re.I)
+    if not found:
+        return None
+    for part in re.split(r"[\s\[\]]+", found[2]):
+        try:
+            ip = ipaddress.ip_address(re.sub("^IPv6:", "", part, flags=re.I))
+        except ValueError:
+            continue
+        if ip.is_global:
+            return found[1], ip
+    return None
+
+
+def verified_name(ip):
+    try:
+        name = socket.gethostbyaddr(str(ip))[0]
+        addresses = {ipaddress.ip_address(a[4][0]) for a in socket.getaddrinfo(name, None)}
+        if ip in addresses and HOSTNAME.fullmatch(name):
+            return name
+    except (OSError, ValueError):
+        pass
+    return "[UNAVAILABLE]"
+
+
+def deliver(sender, recipient, message):
+    message = re.sub(rb"\r\n|\r|\n", b"\r\n", message)
+    source = real_sender(message)
+    with smtplib.SMTP("mailserver", 2525, local_hostname="rhinomail-inbound.internal", timeout=50) as smtp:
+        smtp.ehlo()
+        if source:
+            helo, ip = source
+            helo = helo if HOSTNAME.fullmatch(helo) else "unknown.invalid"
+            address = f"IPV6:{ip}" if ip.version == 6 else str(ip)
+            code, text = smtp.docmd("XCLIENT", f"NAME={verified_name(ip)} ADDR={address}")
+            if code != 220:
+                return code, text
+            smtp.ehlo(helo)
+        else:
+            print("WARNING: no Cloudflare Received line, so the sender's address is unknown")
+        for step in (lambda: smtp.mail(sender, ["BODY=8BITMIME"]), lambda: smtp.rcpt(recipient)):
+            code, text = step()
+            if code >= 300:
+                return code, text
+        return smtp.data(message)
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 100
+
+    def answer(self, status, result, text=""):
+        body = text.encode()
+        self.send_response(status)
+        if result:
+            self.send_header("X-RhinoMail", result)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.answer(200, None, "RhinoMail inbound is running\n")
+
+    def do_POST(self):
+        self.close_connection = True
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), SECRET.encode()):
+            return self.answer(401, None, "wrong secret\n")
+        try:
+            size = int(self.headers["Content-Length"])
+        except (TypeError, ValueError):
+            return self.answer(411, None, "length required\n")
+        if not 0 < size <= MAX_SIZE:
+            return self.answer(413, "refused", "Message too large")
+        sender = unquote(self.headers.get("X-Envelope-From", ""))
+        recipient = unquote(self.headers.get("X-Envelope-To", ""))
+        if (sender and not ADDRESS.fullmatch(sender)) or not ADDRESS.fullmatch(recipient):
+            return self.answer(422, "refused", "Invalid address")
+        message = self.rfile.read(size)
+        if len(message) != size:
+            return self.answer(400, None, "incomplete\n")
+        try:
+            code, text = deliver(sender, recipient, message)
+        except (OSError, smtplib.SMTPException, UnicodeError) as error:
+            code, text = 451, repr(error).encode()
+        text = " ".join(text.decode("utf-8", "replace").split())
+        result = "delivered" if code == 250 else "refused" if code >= 500 else "deferred"
+        print(f"{result}: from=<{sender}> to=<{recipient}> size={size} {code} {text}")
+        self.answer({"delivered": 200, "refused": 422, "deferred": 503}[result], result, text)
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+PYTHON
+  chmod 644 data/inbound/receiver.py
+
+  cat > data/inbound/worker/wrangler.json <<JSON
+{
+  "name": "rhinomail-inbound",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "vars": { "ENDPOINT": "https://$inbound/" },
+  "kv_namespaces": [{ "binding": "HELD" }]
+}
+JSON
+  cat > data/inbound/worker/worker.js <<'WORKER'
+// RhinoMail: hands incoming mail to the server at home through its Cloudflare tunnel.
+// If the server can't take a message right now, it is kept here and tried again every five minutes for 14 days.
+const DAYS_KEPT = 14;
+
+export default {
+  async email(message, env) {
+    const body = await new Response(message.raw).arrayBuffer();
+    const envelope = { from: message.from, to: message.to };
+    const { result, reason } = await deliver(env, envelope, body);
+    console.log(result, envelope.to, reason);
+    if (result === "delivered") return;
+    if (result === "refused") return message.setReject(reason);
+    await keep(env, "held", envelope, body);
+  },
+
+  async scheduled(event, env) {
+    const { keys } = await env.HELD.list({ prefix: "held:", limit: 40 });
+    for (const { name, metadata } of keys) {
+      const body = await env.HELD.get(name, "arrayBuffer");
+      if (!body) continue;
+      const { result, reason } = await deliver(env, metadata, body);
+      console.log("retry", result, metadata.to, reason);
+      if (result === "offline") return;
+      if (result === "deferred") continue;
+      // Too late to tell the sender, so keep a refused message where it can still be looked at.
+      if (result === "refused") await keep(env, "refused", metadata, body);
+      await env.HELD.delete(name);
+    }
+  },
+};
+
+function keep(env, kind, envelope, body) {
+  return env.HELD.put(`${kind}:${Date.now()}:${crypto.randomUUID()}`, body, {
+    expirationTtl: DAYS_KEPT * 86400,
+    metadata: envelope,
+  });
+}
+
+async function deliver(env, envelope, body) {
+  try {
+    const response = await fetch(env.ENDPOINT, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(60000),
+      headers: {
+        authorization: `Bearer ${env.SECRET}`,
+        "content-type": "message/rfc822",
+        "x-envelope-from": encodeURIComponent(envelope.from),
+        "x-envelope-to": encodeURIComponent(envelope.to),
+      },
+      body,
+    });
+    // Trust only an answer from RhinoMail itself, not a sign-in or error page in front of it.
+    const result = response.headers.get("x-rhinomail");
+    const reason = (await response.text()).slice(0, 300);
+    if (result) return { result, reason };
+    return { result: "offline", reason: `HTTP ${response.status}` };
+  } catch (error) {
+    return { result: "offline", reason: String(error) };
+  }
+}
+WORKER
+}
+
+deploy_worker() {
+  say "Installing the Worker on Cloudflare"
+  CLOUDFLARE_API_TOKEN=$CF_WORKERS_TOKEN CLOUDFLARE_ACCOUNT_ID=${CF_ACCOUNT_ID:-} \
+    docker run --rm -e CLOUDFLARE_API_TOKEN -e CLOUDFLARE_ACCOUNT_ID -e CI=1 -e WRANGLER_SEND_METRICS=false \
+    -v "$PWD/data/inbound/worker:/worker" -w /worker "$NODE" \
+    npx --yes "$WRANGLER" deploy --secrets-file secrets.json </dev/null ||
+    die "Cloudflare did not accept the Worker; the reason is above. The mail server itself is running."
+}
+
 new_password() { od -An -N12 -tx1 /dev/urandom | tr -d ' \n'; }
 
 # Creates a mailbox unless it exists, and notes its password for the summary at the end.
@@ -561,6 +823,23 @@ write_dns_records() {
     start --force-recreate
   fi
   [ -z "$relay" ] || spf="v=spf1 mx include:YOUR-RELAY-SERVICE ~all      (the relay service tells you what to include)"
+  if [ -n "$inbound" ]; then
+    spf="v=spf1 include:_spf.mx.cloudflare.net ~all"
+    [ -z "$relay" ] || spf="v=spf1 include:_spf.mx.cloudflare.net include:YOUR-RELAY-SERVICE ~all      (the relay service tells you what to include)"
+    cat > dns-records.txt <<DNS
+Cloudflare adds the MX records itself when you turn on Email Routing. Do not add an A or MX record for $host.
+Check that these exist, and add the ones that are missing:
+
+Type  Name                        Value
+TXT   $domain    $spf
+TXT   _dmarc.$domain    v=DMARC1; p=none; rua=mailto:postmaster@$domain
+TXT   mail._domainkey.$domain    $(cat "$dkim")
+
+Keep only one SPF record (v=spf1) per domain. If one exists, merge the two.
+Turning on Email Routing moves ALL mail for $domain to this server.
+DNS
+    return
+  fi
   cat > dns-records.txt <<DNS
 Add these at your DNS provider. On Cloudflare set the A record to "DNS only" (grey cloud).
 
@@ -579,7 +858,7 @@ DNS
 }
 
 main() {
-  local dir host email domain tls relay relay_user webmail_port users user passwords="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+  local dir host email domain tls relay relay_user webmail_port inbound inbound_port users user passwords="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
   umask 022
   check_docker
   dir=$HOME/docker/rhinomail
@@ -629,6 +908,15 @@ main() {
     die "WEBMAIL_PORT must be a number from 1 to 65535, or none."
   local remember_port=$webmail_port
   [ "$webmail_port" != none ] || webmail_port=""
+  inbound=${MAIL_INBOUND:-$(saved inbound)}
+  inbound=${inbound,,}
+  [ "$inbound" != none ] || inbound=""
+  [ -z "$inbound" ] || [[ $inbound =~ ^$label(\.$label){2,}$ ]] ||
+    die "MAIL_INBOUND must be a tunnel hostname such as rhinomail-inbound.$domain, without https://."
+  inbound_port=${INBOUND_PORT:-$(saved inbound_port)}
+  inbound_port=${inbound_port:-8896}
+  [[ $inbound_port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$inbound_port" -le 65535 ] || die "INBOUND_PORT must be a number from 1 to 65535."
+  [ -z "${CF_WORKERS_TOKEN:-}" ] || [ -n "$inbound" ] || die "Set MAIL_INBOUND too."
 
   # --- Install or update ------------------------------------------------------
   check_existing
@@ -638,6 +926,7 @@ main() {
   mkdir -p data/{mail,state,logs,config,certs,secrets}
   chmod 700 data/secrets
   [ -z "${RELAY_PASSWORD:-}" ] || (umask 077; printf '%s' "$RELAY_PASSWORD" > data/config/relay-password)
+  [ -z "$inbound" ] || write_inbound
   write_files
   [ -z "$webmail_port" ] || write_webmail_config
   say "Downloading"
@@ -647,7 +936,8 @@ main() {
   start
   write_dns_records
   printf '%s\n' "host=$host" "email=$email" "tls=$tls" "relay=$relay" "relay_user=$relay_user" \
-    "webmail_port=$remember_port" "users_added=yes" > settings
+    "webmail_port=$remember_port" "users_added=yes" "inbound=$inbound" "inbound_port=$inbound_port" > settings
+  [ -z "${CF_WORKERS_TOKEN:-}" ] || deploy_worker
 
   say "RhinoMail is running"
   cat <<DONE
@@ -666,6 +956,15 @@ DONE
   fi
   printf '\nTo exchange mail with the internet, finish these DNS records (saved in %s/dns-records.txt):\n\n' "$dir"
   cat dns-records.txt
+  if [ -n "$inbound" ]; then
+    cat <<NEXT
+
+Receiving through Cloudflare, if not done yet:
+  1. Tunnel: add the public hostname $inbound, type HTTP, URL <this server's address>:$inbound_port. No Access application on it.
+  2. Worker: $([ -n "${CF_WORKERS_TOKEN:-}" ] && echo "installed just now." || echo "run this installer again with CF_WORKERS_TOKEN set.")
+  3. Cloudflare dashboard: Email Routing, turn it on for $domain, then set the catch-all rule to "Send to a Worker": rhinomail-inbound.
+NEXT
+  fi
 }
 
 # Everything is in main() so a partly downloaded script does nothing

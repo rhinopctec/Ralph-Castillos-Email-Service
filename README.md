@@ -34,14 +34,38 @@ run `bash install.sh`, with any settings in front.
 
 ## Webmail
 
-Open `http://<server-ip>:8895` and sign in with your email address and password. `WEBMAIL_PORT=8896` picks another port
+Open `http://<server-ip>:8895` and sign in with your email address and password. `WEBMAIL_PORT=8899` picks another port
 and `WEBMAIL_PORT=none` turns webmail off.
 
 That address is **not encrypted**, so use it only on a network you trust, and do not forward the port on your router.
 To use webmail from anywhere, publish it over HTTPS with a Cloudflare tunnel: add a public hostname such as
 `webmail.rhinopctec.pro` that points to `http://<server-ip>:8895`, and protect it with an Access application.
 
+## Receive mail through Cloudflare, without open ports
+
+A tunnel cannot carry normal mail delivery (port 25). Instead, Cloudflare Email Routing receives your mail, and a small
+Worker passes each message through the tunnel to RhinoMail. If your server is offline, the Worker keeps the mail in your
+Cloudflare account and tries again every five minutes, for up to 14 days.
+
+1. **Tunnel:** add a public hostname, for example `rhinomail-inbound.rhinopctec.pro`, type `HTTP`, URL
+   `<server-ip>:8896`. Do not put an Access application on it: the Worker signs in with its own secret.
+2. **Token:** in Cloudflare go to My Profile, API Tokens, Create Token, and use the template *Edit Cloudflare Workers*.
+3. **Install:**
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | MAIL_INBOUND=rhinomail-inbound.rhinopctec.pro CF_WORKERS_TOKEN=... bash
+   ```
+
+   The token is used once and not stored, so you can delete it afterwards.
+4. **Email Routing:** in the Cloudflare dashboard turn on Email Routing for your domain, then set the *catch-all* rule to
+   *Send to a Worker*, `rhinomail-inbound`. From then on all mail for the domain comes to RhinoMail.
+
+Mail to an address that does not exist is refused, as usual. To see what happened to a message, run
+`docker logs rhinomail-inbound`, or open the Worker's logs in Cloudflare. Sending still needs a relay service (below).
+
 ## Before using it on the internet
+
+This is for a server that other mail servers reach directly. With the Cloudflare route above, skip steps 1 to 4 here.
 
 1. **Port 25 must be open in both directions.** Many home and office internet providers block it. If outgoing port 25
    is blocked, use a relay service (below). If incoming is blocked, other servers cannot deliver to you.
