@@ -88,7 +88,7 @@ tunnel. If a name was used on another tunnel before, the record can still point 
 1. In Cloudflare open the domain's **Email Routing** and turn it on. Let Cloudflare add its MX and SPF records, and
    remove MX records of an earlier mail service.
 2. Under the routing rules, edit the **catch-all address**: action **Send to a Worker**, destination
-   `rhinomail-inbound`, and make sure it is **active**. It starts as *Drop*, which silently throws mail away.
+   `rhinomail-inbound-example-com` (the installer prints the exact name), and make sure it is **active**. It starts as *Drop*, which silently throws mail away.
 
 **Check:** wait a minute, then send a message from Gmail to one of your mailboxes. It should appear in webmail. Mail
 sent just before the change can still be dropped, so send a new message instead of waiting for an old one.
@@ -163,6 +163,18 @@ mailbox.
 - Check that the Cloudflare token from step 3 is deleted.
 - Back up the whole `~/docker/rhinomail` folder. It holds all mail, passwords and private keys, so keep the copy
   private.
+
+## A second server for another domain
+
+Follow this guide again on the other server, with the other domain. Both can use the same Cloudflare and SMTP2GO
+accounts:
+
+- Each domain gets its own Worker, named after the domain, so the servers do not disturb each other. Only
+  `rhinopctec.pro` and installs from before this was added use the plain name `rhinomail-inbound`. **Download the
+  installer again first:** an old copy would overwrite the other server's Worker.
+- Use hostnames under the new domain in step 2, on the tunnel that reaches the new server.
+- At SMTP2GO, add the new domain as another sender domain and create a separate SMTP user. The monthly and daily limits
+  are shared by the whole account.
 
 ## When something goes wrong
 

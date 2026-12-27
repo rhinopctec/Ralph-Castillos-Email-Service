@@ -53,6 +53,13 @@ jobs:
         run: |
           if sudo docker inspect rhinomail-webmail >/dev/null 2>&1; then exit 1; fi
           cat install.sh | sudo WEBMAIL_PORT=8895 bash
+      - name: Another domain gets its own Worker, so that two servers can share a Cloudflare account
+        if: matrix.case == 'other domain'
+        run: |
+          cat install.sh | sudo MAIL_INBOUND=rhinomail-inbound.example.test bash | tee output
+          grep -F '"Send to a Worker": rhinomail-inbound-example-test' output
+          cat install.sh | sudo bash
+          test "$(sudo jq -r .name $DIR/data/inbound/worker/wrangler.json)" = rhinomail-inbound-example-test
       - name: Webmail signs in, sends mail and refuses a wrong password
         run: python3 tests/webmail_test.py http://127.0.0.1:8895 admin@${{ matrix.domain }} test-only-password
       - name: The extra mailboxes exist, only for the default domain
@@ -95,6 +102,7 @@ jobs:
           sudo cp -r $DIR/data/inbound/worker worker && sudo chown -R "$USER" worker
           node=$(sed -n 's/^NODE=//p' install.sh) wrangler=$(sed -n 's/^WRANGLER=//p' install.sh)
           run=(docker run --network host -e CI=1 -e WRANGLER_SEND_METRICS=false -v "$PWD/worker:/worker" -w /worker)
+          test "$(jq -r .name worker/wrangler.json)" = rhinomail-inbound
           "${run[@]}" "$node" npx --yes "$wrangler" deploy --dry-run --secrets-file secrets.json
           export SECRET=$(jq -r .SECRET worker/secrets.json)
           echo "SECRET=$SECRET" > worker/.dev.vars

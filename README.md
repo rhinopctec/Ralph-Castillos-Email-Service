@@ -61,7 +61,7 @@ Cloudflare account and tries again every five minutes, for up to 14 days.
 
    The token is used once and not stored, so you can delete it afterwards.
 4. **Email Routing:** in the Cloudflare dashboard turn on Email Routing for your domain, then set the *catch-all* rule to
-   *Send to a Worker*, `rhinomail-inbound`. From then on all mail for the domain comes to RhinoMail.
+   *Send to a Worker*, with the Worker name that the installer prints. From then on all mail for the domain comes to RhinoMail.
 
 Mail to an address that does not exist is refused, as usual. To see what happened to a message, run
 `docker logs rhinomail-inbound`, or open the Worker's logs in Cloudflare. If that log says it `cannot read the

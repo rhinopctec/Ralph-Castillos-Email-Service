@@ -699,7 +699,7 @@ PYTHON
 
   cat > data/inbound/worker/wrangler.json <<JSON
 {
-  "name": "rhinomail-inbound",
+  "name": "$worker",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
@@ -861,7 +861,7 @@ DNS
 }
 
 main() {
-  local dir host email domain tls relay relay_user webmail_port inbound inbound_port users user passwords="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+  local dir host email domain tls relay relay_user webmail_port inbound inbound_port worker users user passwords="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
   umask 022
   check_docker
   dir=$HOME/docker/rhinomail
@@ -919,6 +919,17 @@ main() {
   inbound_port=${INBOUND_PORT:-$(saved inbound_port)}
   inbound_port=${inbound_port:-8896}
   [[ $inbound_port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$inbound_port" -le 65535 ] || die "INBOUND_PORT must be a number from 1 to 65535."
+  # Two servers can share one Cloudflare account, so the Worker is named after the domain. Installs from before that
+  # keep the old name; a new one would leave their catch-all rule pointing to the old Worker.
+  worker=$(saved worker)
+  if [ -z "$worker" ]; then
+    worker=rhinomail-inbound
+    if [ "$domain" != rhinopctec.pro ] && [ -z "$(saved inbound)" ]; then
+      worker=rhinomail-inbound-${domain//./-}
+      worker=${worker:0:63}
+      worker=${worker%-}
+    fi
+  fi
   [ -z "${CF_WORKERS_TOKEN:-}" ] || [ -n "$inbound" ] || die "Set MAIL_INBOUND too."
 
   # --- Install or update ------------------------------------------------------
@@ -939,7 +950,7 @@ main() {
   start
   write_dns_records
   printf '%s\n' "host=$host" "email=$email" "tls=$tls" "relay=$relay" "relay_user=$relay_user" \
-    "webmail_port=$remember_port" "users_added=yes" "inbound=$inbound" "inbound_port=$inbound_port" > settings
+    "webmail_port=$remember_port" "users_added=yes" "inbound=$inbound" "inbound_port=$inbound_port" "worker=$worker" > settings
   [ -z "${CF_WORKERS_TOKEN:-}" ] || deploy_worker
 
   say "RhinoMail is running"
@@ -965,7 +976,7 @@ DONE
 Receiving through Cloudflare, if not done yet:
   1. Tunnel: add the public hostname $inbound, type HTTP, URL <this server's address>:$inbound_port. No Access application on it.
   2. Worker: $([ -n "${CF_WORKERS_TOKEN:-}" ] && echo "installed just now." || echo "run this installer again with CF_WORKERS_TOKEN set.")
-  3. Cloudflare dashboard: Email Routing, turn it on for $domain, then set the catch-all rule to "Send to a Worker": rhinomail-inbound.
+  3. Cloudflare dashboard: Email Routing, turn it on for $domain, then set the catch-all rule to "Send to a Worker": $worker.
 NEXT
   fi
 }
