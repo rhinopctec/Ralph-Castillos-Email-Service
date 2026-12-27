@@ -42,7 +42,7 @@ jobs:
         if: matrix.case == 'with relay'
         run: |
           sudo docker exec mailserver postconf -h relayhost | grep -Fx '[relay.example.test]:587'
-          sudo docker exec mailserver cat /etc/postfix/sasl-passwd | grep -F 'a$b:secret'
+          sudo docker exec mailserver cat /etc/postfix/sasl_passwd | grep -F 'a$b:secret'
       - name: A second copy in another folder is refused
         run: "! sudo MAIL_DIR=/root/second bash install.sh"
       - name: Mail server log
