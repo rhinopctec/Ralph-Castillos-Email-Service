@@ -94,17 +94,17 @@ jobs:
         run: |
           sudo cp -r $DIR/data/inbound/worker worker && sudo chown -R "$USER" worker
           node=$(sed -n 's/^NODE=//p' install.sh) wrangler=$(sed -n 's/^WRANGLER=//p' install.sh)
-          run=(docker run --rm --network host -e CI=1 -e WRANGLER_SEND_METRICS=false -v "$PWD/worker:/worker" -w /worker)
+          run=(docker run --network host -e CI=1 -e WRANGLER_SEND_METRICS=false -v "$PWD/worker:/worker" -w /worker)
           "${run[@]}" "$node" npx --yes "$wrangler" deploy --dry-run --secrets-file secrets.json
           export SECRET=$(jq -r .SECRET worker/secrets.json)
           echo "SECRET=$SECRET" > worker/.dev.vars
           "${run[@]}" -d --name worker "$node" npx --yes "$wrangler" dev --port 8787 --test-scheduled \
             --var ENDPOINT:http://127.0.0.1:8896/
-          timeout 120 bash -c 'until curl -s -o /dev/null http://127.0.0.1:8787/; do sleep 2; done'
+          timeout 90 bash -c 'until curl -s -o /dev/null http://127.0.0.1:8787/; do sleep 2; done'
           python3 tests/inbound_test.py admin@${{ matrix.domain }} test-only-password
       - name: Cloudflare route log
         if: always() && matrix.case == 'through Cloudflare'
-        run: docker logs --tail 80 worker; sudo docker logs --tail 40 rhinomail-inbound; sudo docker exec rhinomail postconf -M 2525/inet
+        run: docker logs --tail 80 worker || true; sudo docker logs --tail 40 rhinomail-inbound; sudo docker exec rhinomail postconf -P '2525/inet/*'
       - name: Relay settings reach the mail server
         if: matrix.case == 'with relay'
         run: |

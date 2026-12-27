@@ -72,10 +72,10 @@ print(mail)
 assert "Hello Zoë\r\n.a line that starts with a dot\r\n" in mail
 assert f"[{SENDER_IP}]" in mail.split("by cloudflare-email.net")[0], "the mail server did not see the sender's address"
 
-print("A 6 MB message arrives")
+print("A 20 MB message arrives")
 token = uuid.uuid4().hex
-assert send(token, extra=(b"x" * 74 + b"\r\n") * 80000)[0] == 200
-assert len(find(token)) > 6_000_000
+assert send(token, extra=(b"x" * 74 + b"\r\n") * 265000)[0] == 200
+assert len(find(token)) > 20_000_000
 
 print("Unknown mailboxes and other domains are refused")
 for to in ("nobody-here@" + email.split("@")[1], "someone@example.net"):

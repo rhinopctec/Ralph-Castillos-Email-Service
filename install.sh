@@ -390,6 +390,7 @@ SPOOF_PROTECTION=1
 ENABLE_FAIL2BAN=1
 RSPAMD_LEARN=1
 RHINOMAIL_INBOUND=${inbound:+yes}
+POSTFIX_MESSAGE_SIZE_LIMIT=${inbound:+27000000}
 ENV
     if [ "$tls" = selfsigned ]; then
       printf 'SSL_TYPE=manual\nSSL_CERT_PATH=%s/ssl/cert.pem\nSSL_KEY_PATH=%s/ssl/key.pem\n' "$CONFIG" "$CONFIG"
