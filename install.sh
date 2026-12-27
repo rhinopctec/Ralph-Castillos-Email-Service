@@ -362,6 +362,7 @@ PHP
 cd /var/www/html/skins/elastic/images
 cp /entrypoint-tasks/post-setup/rhinomail.png .
 cp /entrypoint-tasks/post-setup/favicon.ico .
+cp favicon.ico /var/www/html/public_html/
 BRAND
   chmod 755 data/webmail/branding/branding.sh
 }
@@ -390,18 +391,18 @@ ENV
 
   # Webmail users all share one address, so banning it would lock everybody out (webmail limits sign-in attempts
   # itself).  So never ban this install's own Docker network.  Looked up at each start, because Docker picks it.
-  local patches=data\/config\/user-patches.sh
+  local patches=data/config/user-patches.sh
   if [ ! -f $patches ] || grep -q '^# RhinoMail' $patches; then
     cat > $patches <<'PATCH'
-#!\/bin\/bash
+#!/bin/bash
 # RhinoMail: written by install.sh. Remove this line to keep your own changes.
 while read -r _ net _ _ _ _ _ mask _; do
   [[ $net =~ ^[0-9A-F]{8}$ && $net != 00000000 ]] || continue
   bits=0
   for ((m = 16#$mask; m > 0; m >>= 1)); do bits=$((bits + (m & 1))); done
-  nets+=" $((16#${net:6:2})).$((16#${net:4:2})).$((16#${net:2:2})).$((16#${net:0:2}))\/$bits"
-done < \/proc\/net\/route
-printf '[DEFAULT]\\nignoreip = 127.0.0.1\/8%s\\n' "$nets" > \/etc\/fail2ban\/jail.d\/docker-network.local
+  nets+=" $((16#${net:6:2})).$((16#${net:4:2})).$((16#${net:2:2})).$((16#${net:0:2}))/$bits"
+done < /proc/net/route
+printf '[DEFAULT]\nignoreip = 127.0.0.1/8%s\n' "$nets" > /etc/fail2ban/jail.d/docker-network.local
 PATCH
   fi
 
@@ -657,9 +658,9 @@ DONE
     echo "  Webmail           http://$(hostname -I 2>/dev/null | awk '{print $1}'):$webmail_port   (not encrypted: office network only, see README)"
   fi
   if [ -n "$passwords" ]; then
-    printf '\\n  New mailboxes and their passwords:\\n%s\\n  Save the passwords now; they are not stored in readable form.\\n' "$passwords"
+    printf '\n  New mailboxes and their passwords:\n%s\n  Save the passwords now; they are not stored in readable form.\n' "$passwords"
   else
-    printf '\\n  Mailboxes and passwords are unchanged.\\n'
+    printf '\n  Mailboxes and passwords are unchanged.\n'
   fi
   printf '\nTo exchange mail with the internet, finish these DNS records (saved in %s/dns-records.txt):\n\n' "$dir"
   cat dns-records.txt
