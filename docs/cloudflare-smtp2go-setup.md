@@ -1,10 +1,10 @@
-# Complete setup: RhinoMail with Cloudflare and SMTP2GO
+# Complete setup: Ralph Castillo's Email Service with Cloudflare and SMTP2GO
 
 This guide sets up a full email server **without opening any ports** on your router or firewall:
 
-- **Receiving:** internet → Cloudflare Email Routing → Cloudflare Worker → Cloudflare tunnel → RhinoMail
-- **Sending:** RhinoMail → SMTP2GO → internet
-- **Webmail:** browser → Cloudflare tunnel → RhinoMail
+- **Receiving:** internet → Cloudflare Email Routing → Cloudflare Worker → Cloudflare tunnel → mail server
+- **Sending:** mail server → SMTP2GO → internet
+- **Webmail:** browser → Cloudflare tunnel → mail server
 
 The steps use these example values. Replace them with your own everywhere:
 
@@ -27,22 +27,22 @@ You need:
   200 a day.
 
 > **Step 4 moves all mail for the domain to this server.** If the domain already has mailboxes somewhere else, create
-> them in RhinoMail and copy the old mail first.
+> them on this server and copy the old mail first.
 
 **If you have more than one Cloudflare account or server:** write down which account holds the domain, and which tunnel
 reaches the server. Everything below must be done in that account and on that tunnel. The account ID is the long code
 in the dashboard address: `dash.cloudflare.com/<account-id>/...`
 
-## 1. Install RhinoMail
+## 1. Install the mail server
 
 On the server, as root, download the installer and then run it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh -o ~/rhinomail-install.sh
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/Ralph-Castillos-Email-Service/main/install.sh -o ~/email-install.sh
 ```
 
 ```bash
-MAIL_HOST=mail.example.com MAIL_ADMIN=admin@example.com MAIL_USERS="support@example.com" bash ~/rhinomail-install.sh
+MAIL_HOST=mail.example.com MAIL_ADMIN=admin@example.com MAIL_USERS="support@example.com" bash ~/email-install.sh
 ```
 
 Save the mailbox passwords it prints; they are shown only once. The installer remembers its settings, so later runs
@@ -74,14 +74,14 @@ tunnel. If a name was used on another tunnel before, the record can still point 
 2. On the server, run this line. It asks for the token, which stays hidden:
 
    ```bash
-   read -rsp 'Cloudflare token: ' T; echo; MAIL_INBOUND=rhinomail-inbound.example.com CF_ACCOUNT_ID=<account-id> CF_WORKERS_TOKEN="$T" bash ~/rhinomail-install.sh; unset T
+   read -rsp 'Cloudflare token: ' T; echo; MAIL_INBOUND=rhinomail-inbound.example.com CF_ACCOUNT_ID=<account-id> CF_WORKERS_TOKEN="$T" bash ~/email-install.sh; unset T
    ```
 
    It should say `Worker: installed just now.`
 3. Delete the token in Cloudflare. It was needed only for this step, and the Worker does not use it. Reinstalling the
    Worker later takes a new token.
 
-**Check:** `https://rhinomail-inbound.example.com` must show `RhinoMail inbound is running`.
+**Check:** `https://rhinomail-inbound.example.com` must show `Ralph Castillo's Email Service inbound is running`.
 
 ## 4. Turn on Email Routing
 
@@ -109,7 +109,7 @@ sent just before the change can still be dropped, so send a new message instead 
    Cloudflare turns the proxy on by default. Switch it off (grey cloud) for all three.
 4. Back in SMTP2GO, click **Verify**. All three records should get a green tick.
 
-## 6. Create the SMTP user and connect RhinoMail
+## 6. Create the SMTP user and connect the mail server
 
 1. In SMTP2GO open **Sending > SMTP Users**. The **Continue** button only closes the introduction. Click **Add new**,
    copy the username and password, then click **Add SMTP User**. Check that the user appears in the list.
@@ -118,7 +118,7 @@ sent just before the change can still be dropped, so send a new message instead 
 2. On the server, run this line. It asks for both, and the password stays hidden:
 
    ```bash
-   read -rp 'SMTP2GO username: ' U; read -rsp 'SMTP2GO password: ' P; echo; MAIL_RELAY=mail.smtp2go.com:587 RELAY_USER="$U" RELAY_PASSWORD="$P" bash ~/rhinomail-install.sh; unset P
+   read -rp 'SMTP2GO username: ' U; read -rsp 'SMTP2GO password: ' P; echo; MAIL_RELAY=mail.smtp2go.com:587 RELAY_USER="$U" RELAY_PASSWORD="$P" bash ~/email-install.sh; unset P
    ```
 
    Use port 587. The installer refuses 465.
@@ -169,9 +169,9 @@ mailbox.
 Follow this guide again on the other server, with the other domain. Both can use the same Cloudflare and SMTP2GO
 accounts:
 
-- Each domain gets its own Worker, named after the domain, so the servers do not disturb each other. Only
-  `rhinopctec.pro` and installs from before this was added use the plain name `rhinomail-inbound`. **Download the
-  installer again first:** an old copy would overwrite the other server's Worker.
+- Each domain gets its own Worker, named after the domain, so the servers do not disturb each other. Always
+  **download the installer again first:** a RhinoMail copy from before December 27, 2026 would overwrite the other
+  server's Worker.
 - Use hostnames under the new domain in step 2, on the tunnel that reaches the new server.
 - At SMTP2GO, add the new domain as another sender domain and create a separate SMTP user. The monthly and daily limits
   are shared by the whole account.
@@ -215,8 +215,8 @@ installer first and then run it, as in step 1.
 ## Looking after it
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh -o ~/rhinomail-install.sh
-bash ~/rhinomail-install.sh        # update; keeps mail, passwords and settings
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/Ralph-Castillos-Email-Service/main/install.sh -o ~/email-install.sh
+bash ~/email-install.sh        # update; keeps mail, passwords and settings
 ```
 
 For more mailboxes and other daily tasks, see [Everyday tasks](../README.md#everyday-tasks).

@@ -1,8 +1,8 @@
-<img src="branding/logo.png" alt="RhinoMail logo" width="128">
+<img src="branding/logo.png" alt="Ralph Castillo's Email Service logo" width="128">
 
-# RhinoMail
+# Ralph Castillo's Email Service
 
-**Email server and webmail by RhinoPCTec** - installed with one command.
+**Email server and webmail for ralphcastillo.com** - installed with one command.
 
 Runs a complete email server on a Linux machine with Docker, using
 [docker-mailserver](https://github.com/docker-mailserver/docker-mailserver): sending, receiving, spam filtering,
@@ -12,21 +12,24 @@ DKIM signing and blocking of password guessing. Read mail in a browser with
 **Setting it up for real mail?** Follow the [complete setup guide](docs/cloudflare-smtp2go-setup.md): receiving through Cloudflare
 and sending through SMTP2GO, without opening any ports.
 
+This is the branded edition of [RhinoMail](https://github.com/rhinopctec/RhinoMail). The install folder, containers and Worker keep
+the `rhinomail` name on purpose, so a server installed with RhinoMail can be updated from here and keeps its mail.
+
 ## Quick start
 
 On a Linux server with Docker, as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/Ralph-Castillos-Email-Service/main/install.sh | bash
 ```
 
-This sets up `mail.rhinopctec.pro` in `~/docker/rhinomail` with the mailboxes `admin@`, `support@` and
-`ralph@rhinopctec.pro`, then prints their passwords, the mail app settings and the DNS records to add. Run it again to update; it keeps your mail and settings.
+This sets up `mail.ralphcastillo.com` in `~/docker/rhinomail` with the mailboxes `admin@`, `support@` and
+`ralph@ralphcastillo.com`, then prints their passwords, the mail app settings and the DNS records to add. Run it again to update; it keeps your mail and settings.
 
 With a trusted certificate (the domain must be on Cloudflare; the token needs "Edit zone DNS" for that domain only):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | CF_API_TOKEN=... bash
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/Ralph-Castillos-Email-Service/main/install.sh | CF_API_TOKEN=... bash
 ```
 
 For another domain, end the command with `| MAIL_HOST=mail.example.com MAIL_ADMIN=you@example.com bash`.
@@ -42,7 +45,7 @@ and `WEBMAIL_PORT=none` turns webmail off.
 
 That address is **not encrypted**, so use it only on a network you trust, and do not forward the port on your router.
 To use webmail from anywhere, publish it over HTTPS with a Cloudflare tunnel: add a public hostname such as
-`webmail.rhinopctec.pro` that points to `http://<server-ip>:8895`, and protect it with an Access application.
+`webmail.ralphcastillo.com` that points to `http://<server-ip>:8895`, and protect it with an Access application.
 
 **Your own name and logo:** add `MAIL_BRAND="Your Company Mail" MAIL_LOGO=https://example.com/logo.png` when installing. The
 logo must be a square PNG of up to 256 pixels; a file on the server works too. Both are remembered.
@@ -50,21 +53,21 @@ logo must be a square PNG of up to 256 pixels; a file on the server works too. B
 ## Receive mail through Cloudflare, without open ports
 
 A tunnel cannot carry normal mail delivery (port 25). Instead, Cloudflare Email Routing receives your mail, and a small
-Worker passes each message through the tunnel to RhinoMail. If your server is offline, the Worker keeps the mail in your
+Worker passes each message through the tunnel to this server. If your server is offline, the Worker keeps the mail in your
 Cloudflare account and tries again every five minutes, for up to 14 days.
 
-1. **Tunnel:** add a public hostname, for example `rhinomail-inbound.rhinopctec.pro`, type `HTTP`, URL
+1. **Tunnel:** add a public hostname, for example `rhinomail-inbound.ralphcastillo.com`, type `HTTP`, URL
    `<server-ip>:8896`. Do not put an Access application on it: the Worker signs in with its own secret.
 2. **Token:** in Cloudflare go to My Profile, API Tokens, Create Token, and use the template *Edit Cloudflare Workers*.
 3. **Install:**
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | MAIL_INBOUND=rhinomail-inbound.rhinopctec.pro CF_WORKERS_TOKEN=... bash
+   curl -fsSL https://raw.githubusercontent.com/rhinopctec/Ralph-Castillos-Email-Service/main/install.sh | MAIL_INBOUND=rhinomail-inbound.ralphcastillo.com CF_WORKERS_TOKEN=... bash
    ```
 
    The token is used once and not stored, so you can delete it afterwards.
 4. **Email Routing:** in the Cloudflare dashboard turn on Email Routing for your domain, then set the *catch-all* rule to
-   *Send to a Worker*, with the Worker name that the installer prints. From then on all mail for the domain comes to RhinoMail.
+   *Send to a Worker*, with the Worker name that the installer prints. From then on all mail for the domain comes to this server.
 
 Mail to an address that does not exist is refused, as usual. To see what happened to a message, run
 `docker logs rhinomail-inbound`, or open the Worker's logs in Cloudflare. If that log says it `cannot read the
@@ -86,7 +89,7 @@ This is for a server that other mail servers reach directly. With the Cloudflare
 Sending through a relay service:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | MAIL_RELAY=smtp.example.net:587 RELAY_USER=... RELAY_PASSWORD=... bash
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/Ralph-Castillos-Email-Service/main/install.sh | MAIL_RELAY=smtp.example.net:587 RELAY_USER=... RELAY_PASSWORD=... bash
 ```
 
 All settings are listed at the top of `install.sh`. They are remembered, so you only give one again to change it.
@@ -94,9 +97,9 @@ All settings are listed at the top of `install.sh`. They are remembered, so you 
 ## Everyday tasks
 
 ```bash
-docker exec -it rhinomail setup email add someone@rhinopctec.pro       # new mailbox, asks for a password
-docker exec -it rhinomail setup email update someone@rhinopctec.pro    # change a password
-docker exec -it rhinomail setup alias add info@rhinopctec.pro admin@rhinopctec.pro
+docker exec -it rhinomail setup email add someone@ralphcastillo.com       # new mailbox, asks for a password
+docker exec -it rhinomail setup email update someone@ralphcastillo.com    # change a password
+docker exec -it rhinomail setup alias add info@ralphcastillo.com admin@ralphcastillo.com
 docker exec -it rhinomail setup help                                   # everything else
 docker logs --tail 100 rhinomail                                        # what happened to a message
 ```
@@ -106,4 +109,5 @@ docker logs --tail 100 rhinomail                                        # what h
 ## Tests
 
 `.github/workflows/test.yml` installs the server on a clean Linux machine, then checks that mail is delivered and signed,
-that strangers cannot send through it, that senders cannot be faked, that webmail can sign in and send, and that updating keeps mail and settings.
+that strangers cannot send through it, that senders cannot be faked, that webmail can sign in and send, that updating keeps mail and settings,
+and that a RhinoMail install can switch to this edition without losing anything.

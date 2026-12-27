@@ -17,27 +17,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {case: default domain, domain: rhinopctec.pro}
-          - {case: other domain, domain: example.test, 
-             brand: Ralph Castillo's Email Service, logo: ralph-castillo.png,
-             settings: 'MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none MAIL_BRAND="Ralph Castillo''s Email Service" MAIL_LOGO=https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/branding/ralph-castillo.png'}
-          - {case: upgrade, domain: rhinopctec.pro}
-          - {case: with relay, domain: rhinopctec.pro, settings: "MAIL_RELAY=relay.example.test:587 RELAY_USER='a$b' RELAY_PASSWORD=secret"}
-          - {case: through Cloudflare, domain: rhinopctec.pro, settings: MAIL_INBOUND=rhinomail-inbound.rhinopctec.pro}
+          - {case: default domain, domain: ralphcastillo.com}
+          - {case: other domain, domain: example.test,
+             brand: Someone's Mail, logo: tests/other-logo.png,
+             settings: 'MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none MAIL_BRAND="Someone''s Mail" MAIL_LOGO=https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/tests/other-logo.png'}
+          - {case: from RhinoMail, domain: ralphcastillo.com}
+          - {case: with relay, domain: ralphcastillo.com, settings: "MAIL_RELAY=relay.example.test:587 RELAY_USER='a$b' RELAY_PASSWORD=secret"}
+          - {case: through Cloudflare, domain: ralphcastillo.com, settings: MAIL_INBOUND=rhinomail-inbound.ralphcastillo.com}
     env:
       DIR: /root/docker/rhinomail
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Start from the version before RhinoMail
-        if: matrix.case == 'upgrade'
+      - name: Start from RhinoMail, installed with settings for this domain
+        if: matrix.case == 'from RhinoMail'
         run: |
-          git show 93309e884208dc464d82425982c7c0a450aec4a6:install.sh | sudo MAIL_PASSWORD=test-only-password bash
-          python3 tests/mail_test.py admin@rhinopctec.pro test-only-password
-          echo DIR=/root/docker/email-server >> "$GITHUB_ENV"
+          git show 8db3d44a354ae0d91634da8af4173e75190ff933:install.sh | sudo MAIL_PASSWORD=test-only-password \
+            MAIL_HOST=mail.ralphcastillo.com MAIL_ADMIN=admin@ralphcastillo.com MAIL_USERS="support@ralphcastillo.com ralph@ralphcastillo.com" \
+            MAIL_BRAND="Ralph Castillo's Email Service" MAIL_LOGO=branding/logo.png MAIL_INBOUND=rhinomail-inbound.ralphcastillo.com bash
+          python3 tests/mail_test.py admin@ralphcastillo.com test-only-password
+          sudo cp $DIR/settings rhinomail-settings
+          sudo cat $DIR/data/inbound/worker/secrets.json | sha256sum > rhinomail-secret
       - name: Install with one command
         run: cat install.sh | sudo MAIL_PASSWORD=test-only-password ${{ matrix.settings }} bash
+      - name: Switching from RhinoMail keeps the settings, the Worker's secret and its name
+        if: matrix.case == 'from RhinoMail'
+        run: |
+          sudo diff rhinomail-settings $DIR/settings
+          sudo cat $DIR/data/inbound/worker/secrets.json | sha256sum | diff rhinomail-secret -
+          test "$(sudo jq -r .name $DIR/data/inbound/worker/wrangler.json)" = rhinomail-inbound-ralphcastillo-com
       - name: Send and receive mail
         run: python3 tests/mail_test.py admin@${{ matrix.domain }} test-only-password
       - name: Update without repeating the settings
@@ -54,7 +63,7 @@ jobs:
         if: matrix.case == 'other domain'
         run: |
           if sudo docker inspect rhinomail-webmail >/dev/null 2>&1; then exit 1; fi
-          cat install.sh | sudo WEBMAIL_PORT=8895 MAIL_LOGO=branding/ralph-castillo.png bash
+          cat install.sh | sudo WEBMAIL_PORT=8895 MAIL_LOGO=tests/other-logo.png bash
       - name: Another domain gets its own Worker, so that two servers can share a Cloudflare account
         if: matrix.case == 'other domain'
         run: |
@@ -69,13 +78,13 @@ jobs:
           list=$(sudo docker exec rhinomail setup email list)
           echo "$list"
           for user in support ralph; do
-            if [ ${{ matrix.domain }} = rhinopctec.pro ]; then grep -qF "$user@rhinopctec.pro" <<< "$list"
+            if [ ${{ matrix.domain }} = ralphcastillo.com ]; then grep -qF "$user@ralphcastillo.com" <<< "$list"
             elif grep -qF "$user@" <<< "$list"; then exit 1; fi
           done
       - name: Webmail carries the right name and logo
         env:
-          BRAND: ${{ matrix.brand || 'RhinoMail' }}
-          LOGO: branding/${{ matrix.logo || 'logo-128.png' }}
+          BRAND: ${{ matrix.brand || 'Ralph Castillo''s Email Service' }}
+          LOGO: ${{ matrix.logo || 'branding/logo.png' }}
         run: |
           page=$(curl -fsS http://127.0.0.1:8895/)
           grep -o '<title>.*</title>' <<< "$page" | sed "s/&#0*39;/'/g" | tee /dev/stderr | grep -qF "$BRAND"
@@ -113,7 +122,7 @@ jobs:
           sudo cp -r $DIR/data/inbound/worker worker && sudo chown -R "$USER" worker
           node=$(sed -n 's/^NODE=//p' install.sh) wrangler=$(sed -n 's/^WRANGLER=//p' install.sh)
           run=(docker run --network host -e CI=1 -e WRANGLER_SEND_METRICS=false -v "$PWD/worker:/worker" -w /worker)
-          test "$(jq -r .name worker/wrangler.json)" = rhinomail-inbound
+          test "$(jq -r .name worker/wrangler.json)" = rhinomail-inbound-ralphcastillo-com
           "${run[@]}" "$node" npx --yes "$wrangler" deploy --dry-run --secrets-file secrets.json
           export SECRET=$(jq -r .SECRET worker/secrets.json)
           echo "SECRET=$SECRET" > worker/.dev.vars
