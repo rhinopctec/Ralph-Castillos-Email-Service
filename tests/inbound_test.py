@@ -8,7 +8,7 @@ email, password = sys.argv[1:3]
 WORKER = "http://127.0.0.1:8787"
 RECEIVER = "http://127.0.0.1:8896/"
 # An address that github.com's SPF record allows, so SPF only passes if the mail server sees the real sender.
-SENDER, SENDER_IP = "noreply@github.com", "192.30.252.1"
+SENDER, SENDER_IP, SENDER_HOST = "noreply@github.com", "192.30.252.192", "out-1.smtp.github.com"
 tls = ssl._create_unverified_context()
 
 
@@ -20,9 +20,9 @@ def call(url, data=None, headers={}):
         return e.code, e.read().decode()
 
 
-def send(token, to=email, extra=b""):
+def send(token, to=email, extra=b"", via="cloudflare-email.net"):
     message = (
-        f"Received: from github.com ({SENDER_IP})\r\n        by cloudflare-email.net (cloudflare) id abc123\r\n"
+        f"Received: from {SENDER_HOST} ({SENDER_IP})\r\n        by {via} (cloudflare) id abc123\r\n"
         f"        for <{to}>; Sun, 27 Dec 2026 10:00:00 +0000\r\n"
         "Received: from forged.example (8.8.4.4) by cloudflare-email.net (cloudflare) id forged\r\n"
         f"From: Test <{SENDER}>\r\nTo: {to}\r\nSubject: test {token}\r\nMessage-ID: <{token}@github.com>\r\n"
@@ -35,12 +35,12 @@ def send(token, to=email, extra=b""):
     return result
 
 
-def find(token, wait=60):
+def find(token, wait=60, folder="INBOX"):
     end = time.time() + wait
     while time.time() < end:
         with imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=tls) as box:
             box.login(email, password)
-            box.select("INBOX")
+            box.select(folder)
             ids = box.search(None, "SUBJECT", f'"{token}"')[1][0].split()
             if ids:
                 assert len(ids) == 1, "delivered more than once"
@@ -67,10 +67,15 @@ token = uuid.uuid4().hex
 status, text = send(token)
 assert status == 200, text
 mail = find(token)
-assert mail, "never arrived"
+assert mail, "not in the inbox"
 print(mail)
 assert "Hello Zoë\r\n.a line that starts with a dot\r\n" in mail
-assert f"[{SENDER_IP}]" in mail.split("by cloudflare-email.net")[0], "the mail server did not see the sender's address"
+assert f"{SENDER_HOST} [{SENDER_IP}]" in mail.split("by cloudflare-email.net")[0], "the mail server did not see the sender's address"
+
+print("Mail is not lost if Cloudflare changes the line that names the sender's server")
+token = uuid.uuid4().hex
+assert send(token, via="mx.changed.example")[0] == 200
+assert find(token, 15) or find(token, 15, "Junk"), "never arrived"
 
 print("A 20 MB message arrives")
 token = uuid.uuid4().hex
