@@ -2,7 +2,8 @@
 
 Runs a complete email server on a Linux machine with Docker, using
 [docker-mailserver](https://github.com/docker-mailserver/docker-mailserver): sending, receiving, spam filtering,
-DKIM signing and blocking of password guessing. There is no webmail; use Outlook, Thunderbird or a phone.
+DKIM signing and blocking of password guessing. Read mail in a browser with
+[Roundcube](https://roundcube.net) webmail, or in Outlook, Thunderbird or on a phone.
 
 ## Quick start
 
@@ -25,6 +26,15 @@ For another domain, end the command with `| MAIL_HOST=mail.example.com MAIL_ADMI
 
 The one-line command only works while this repository is public. If it is private, copy `install.sh` to the server and
 run `bash install.sh`, with any settings in front.
+
+## Webmail
+
+Open `http://<server-ip>:8895` and sign in with your email address and password. `WEBMAIL_PORT=8896` picks another port
+and `WEBMAIL_PORT=none` turns webmail off.
+
+That address is **not encrypted**, so use it only on a network you trust, and do not forward the port on your router.
+To use webmail from anywhere, publish it over HTTPS with a Cloudflare tunnel: add a public hostname such as
+`webmail.rhinopctec.pro` that points to `http://<server-ip>:8895`, and protect it with an Access application.
 
 ## Before using it on the internet
 
@@ -60,4 +70,4 @@ docker logs --tail 100 mailserver                                       # what h
 ## Tests
 
 `.github/workflows/test.yml` installs the server on a clean Linux machine, then checks that mail is delivered and signed,
-that strangers cannot send through it, that senders cannot be faked, and that updating keeps mail and settings.
+that strangers cannot send through it, that senders cannot be faked, that webmail can sign in and send, and that updating keeps mail and settings.

@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - {case: default domain, domain: rhinopctec.pro}
-          - {case: other domain, domain: example.test, settings: MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test}
+          - {case: other domain, domain: example.test, settings: MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none}
           - {case: with relay, domain: rhinopctec.pro, settings: "MAIL_RELAY=relay.example.test:587 RELAY_USER='a$b' RELAY_PASSWORD=secret"}
     env:
       DIR: /root/docker/email-server
@@ -38,6 +38,25 @@ jobs:
           test "$(sudo docker exec mailserver hostname -f)" = mail.${{ matrix.domain }}
       - name: Mail still works and old mail is kept
         run: python3 tests/mail_test.py admin@${{ matrix.domain }} test-only-password 2
+      - name: Turn webmail on later
+        if: matrix.case == 'other domain'
+        run: |
+          if sudo docker inspect mail-webmail >/dev/null 2>&1; then exit 1; fi
+          cat install.sh | sudo WEBMAIL_PORT=8895 bash
+      - name: Webmail signs in, sends mail and refuses a wrong password
+        run: python3 tests/webmail_test.py http://127.0.0.1:8895 admin@${{ matrix.domain }} test-only-password
+      - name: Wrong passwords in webmail do not lock everybody out
+        run: |
+          sudo docker exec mail-webmail php -r '
+            $c = stream_context_create(["ssl" => ["verify_peer" => false, "verify_peer_name" => false]]);
+            for ($i = 0; $i < 8; $i++) {
+              $s = stream_socket_client("ssl://mailserver:993", $e, $m, 10, STREAM_CLIENT_CONNECT, $c); fgets($s);
+              fwrite($s, "a LOGIN admin@${{ matrix.domain }} wrong\r\n"); echo fgets($s); fclose($s);
+            }'
+          sleep 3
+          sudo docker exec mailserver sh -c 'grep Ignore /var/log/mail/fail2ban.log | tail -2'
+          test "$(sudo docker exec mailserver sh -c 'grep -c Ignore /var/log/mail/fail2ban.log')" -ge 6
+          python3 tests/webmail_test.py http://127.0.0.1:8895 admin@${{ matrix.domain }} test-only-password
       - name: Relay settings reach the mail server
         if: matrix.case == 'with relay'
         run: |
@@ -47,4 +66,4 @@ jobs:
         run: "! sudo MAIL_DIR=/root/second bash install.sh"
       - name: Mail server log
         if: failure()
-        run: sudo docker logs --tail 100 mailserver; sudo tail -n 60 $DIR/data/logs/rspamd.log
+        run: sudo docker logs --tail 100 mailserver; sudo tail -n 60 $DIR/data/logs/rspamd.log; sudo docker logs --tail 60 mail-webmail

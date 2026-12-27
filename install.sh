@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Email server quick installer for a Linux Docker host (docker-mailserver). Safe to run again: it updates
-# the install and keeps mailboxes, passwords, keys and settings.
+# Email server and webmail quick installer for a Linux Docker host (docker-mailserver and Roundcube).
+# Safe to run again: it updates the install and keeps mailboxes, passwords, keys and settings.
 #
 #   curl -fsSL https://raw.githubusercontent.com/rhinopctec/email-server/main/install.sh | bash
 #
@@ -12,6 +12,7 @@
 #   MAIL_TLS         selfsigned (default), cloudflare (default with a token), or http (needs port 80 open)
 #   MAIL_RELAY       send outgoing mail through a relay service, e.g. smtp.example.net:587 ("none" turns it off)
 #   RELAY_USER, RELAY_PASSWORD   sign-in for the relay service
+#   WEBMAIL_PORT     port for webmail in a browser (default: 8895; "none" turns webmail off)
 #   MAIL_DIR         install folder (default: ~/docker/email-server)
 #   e.g.  curl -fsSL <url> | CF_API_TOKEN=... bash
 #
@@ -20,6 +21,7 @@ set -euo pipefail
 
 IMAGE=ghcr.io/docker-mailserver/docker-mailserver:18
 CERTBOT=certbot/dns-cloudflare:latest
+WEBMAIL=roundcube/roundcubemail:1.7.x-apache
 CONFIG=/tmp/docker-mailserver
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -45,14 +47,38 @@ If that is this email server, run this again with MAIL_DIR set to that folder."
   fi
 }
 
+is_running() { [ -n "$(docker ps -q --filter "name=^$1\$")" ]; }
+
 check_ports() {
   command -v ss >/dev/null || return 0
-  local port ports=(25 465 587 993)
-  [ "$tls" != http ] || ports+=(80)
+  local port ports=()
+  if ! is_running mailserver; then
+    ports=(25 465 587 993)
+    [ "$tls" != http ] || ports+=(80)
+  fi
+  if [ -n "$webmail_port" ] && { ! is_running mail-webmail || [ "$webmail_port" != "$(saved webmail_port)" ]; }; then
+    [ -z "$(ss -Hltn "sport = :$webmail_port")" ] ||
+      die "Port $webmail_port is already in use. Pick another one for webmail, e.g. WEBMAIL_PORT=8896"
+  fi
   for port in "${ports[@]}"; do
     [ -z "$(ss -Hltn "sport = :$port")" ] ||
       die "Port $port is already in use. Find the program with: ss -ltnp 'sport = :$port'  (on Debian, port 25 is often exim4)."
   done
+}
+
+write_webmail_config() {
+  local key=data/webmail/key tls_options="'verify_peer' => true"
+  mkdir -p data/webmail/{config,db}
+  [ -s $key ] || (umask 077; od -An -N12 -tx1 /dev/urandom | tr -d ' \n' > $key)
+  [ "$tls" != selfsigned ] || tls_options+=", 'cafile' => '/etc/mailserver-cert.pem'"
+  cat > data/webmail/config/custom.php <<PHP
+<?php
+\$config['des_key'] = '$(cat $key)';
+\$config['imap_conn_options'] = ['ssl' => [$tls_options]];
+\$config['smtp_conn_options'] = ['ssl' => [$tls_options]];
+PHP
+  chown 0:33 data/webmail/config/custom.php   # 33 is the web server user inside the container
+  chmod 640 data/webmail/config/custom.php
 }
 
 write_files() {
@@ -77,6 +103,11 @@ ENV
     fi
   } > mailserver.env
 
+  # All webmail users share one address, so banning it would lock everybody out. Webmail limits sign-in attempts itself.
+  if [ ! -f data/config/fail2ban-jail.cf ]; then
+    printf '[DEFAULT]\nignoreip = 127.0.0.1/8 mail-webmail\n' > data/config/fail2ban-jail.cf
+  fi
+
   {
     # Ports listen on IPv4 only: without an IPv6 Docker network, IPv6 visitors would all appear to come from
     # Docker's own address, and one attacker could get everybody banned.
@@ -86,6 +117,9 @@ services:
     image: $IMAGE
     container_name: mailserver
     hostname: $host
+    networks:
+      default:
+        aliases: ["$host"]   # webmail connects by this name, so the certificate matches
     env_file: mailserver.env
     ports:
       - "0.0.0.0:25:25"     # mail from other servers
@@ -109,6 +143,34 @@ YAML
       test: dms-healthcheck
       start_period: 30s
 YAML
+    if [ -n "$webmail_port" ]; then
+      cat <<YAML
+
+  webmail:
+    image: $WEBMAIL
+    container_name: mail-webmail
+    environment:
+      ROUNDCUBEMAIL_DEFAULT_HOST: ssl://$host
+      ROUNDCUBEMAIL_DEFAULT_PORT: 993
+      ROUNDCUBEMAIL_SMTP_SERVER: ssl://$host
+      ROUNDCUBEMAIL_SMTP_PORT: 465
+      ROUNDCUBEMAIL_USERNAME_DOMAIN: $domain
+      ROUNDCUBEMAIL_UPLOAD_MAX_FILESIZE: 18M   # attachments grow by a third in transit; the server takes 25 MB
+    ports:
+      - "$webmail_port:80"
+    volumes:
+      - ./data/webmail/db:/var/roundcube/db
+      - ./data/webmail/config:/var/roundcube/config:ro
+YAML
+      [ "$tls" != selfsigned ] || echo "      - ./data/config/ssl/cert.pem:/etc/mailserver-cert.pem:ro"
+      cat <<'YAML'
+    restart: always
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 80) ? 0 : 1);"]
+      interval: 10s
+      start_period: 60s
+YAML
+    fi
     if [ "$tls" != selfsigned ]; then
       cat <<YAML
 
@@ -206,7 +268,7 @@ DNS
 }
 
 main() {
-  local dir host email domain tls relay relay_user password="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+  local dir host email domain tls relay relay_user webmail_port password="" label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
   umask 022
   check_docker
   dir=$(realpath -m "${MAIL_DIR:-$HOME/docker/email-server}")
@@ -239,23 +301,31 @@ main() {
     [[ $relay_user != *"'"* ]] || die "RELAY_USER cannot contain a single quote."
     [ -n "${RELAY_PASSWORD:-}" ] || [ -s "$dir/data/config/relay-password" ] || die "Set RELAY_PASSWORD too."
   fi
+  webmail_port=${WEBMAIL_PORT:-$(saved webmail_port)}
+  webmail_port=${webmail_port:-8895}
+  [ "$webmail_port" = none ] || { [[ $webmail_port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$webmail_port" -le 65535 ]; } ||
+    die "WEBMAIL_PORT must be a number from 1 to 65535, or none."
+  local remember_port=$webmail_port
+  [ "$webmail_port" != none ] || webmail_port=""
 
   # --- Install or update ------------------------------------------------------
   check_existing
-  [ -n "$(docker ps -q --filter name='^mailserver$')" ] || check_ports
+  check_ports
   mkdir -p "$dir"
   cd "$dir"
   mkdir -p data/{mail,state,logs,config,certs,secrets}
   chmod 700 data/secrets
   [ -z "${RELAY_PASSWORD:-}" ] || (umask 077; printf '%s' "$RELAY_PASSWORD" > data/config/relay-password)
   write_files
-  say "Downloading the mail server"
+  [ -z "$webmail_port" ] || write_webmail_config
+  say "Downloading"
   docker compose pull
   make_certificate
   create_mailbox
   start
   write_dns_records
-  printf '%s\n' "host=$host" "email=$email" "tls=$tls" "relay=$relay" "relay_user=$relay_user" > settings
+  printf '%s\n' "host=$host" "email=$email" "tls=$tls" "relay=$relay" "relay_user=$relay_user" \
+    "webmail_port=$remember_port" > settings
 
   say "Your mail server is running"
   cat <<DONE
@@ -266,6 +336,9 @@ main() {
   Incoming (IMAP)   $host  port 993  SSL/TLS
   Outgoing (SMTP)   $host  port 465  SSL/TLS
 DONE
+  if [ -n "$webmail_port" ]; then
+    echo "  Webmail           http://$(hostname -I 2>/dev/null | awk '{print $1}'):$webmail_port   (not encrypted: office network only, see README)"
+  fi
   if [ -n "$password" ]; then
     printf '\n  Save the password now; it is not stored in readable form.\n'
   fi
