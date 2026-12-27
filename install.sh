@@ -545,7 +545,7 @@ create_mailbox() {
 
 start() {
   say "Starting the mail server (this can take a few minutes)"
-  docker compose up -d --remove-orphans --wait --wait-timeout 300 || {
+  docker compose up -d --remove-orphans "$@" --wait --wait-timeout 300 || {
     docker compose logs --no-color --tail 40 || true
     die "The mail server did not start. The log above shows why."
   }
@@ -557,6 +557,8 @@ write_dns_records() {
     say "Creating the DKIM signing key"
     docker compose exec -T mailserver setup config dkim domain "$domain" </dev/null >/dev/null
     [ -s "$dkim" ] || die "The DKIM key could not be created."
+    # Start again with the key in place. Otherwise the server reloads itself a moment later, delaying the first mail.
+    start --force-recreate
   fi
   [ -z "$relay" ] || spf="v=spf1 mx include:YOUR-RELAY-SERVICE ~all      (the relay service tells you what to include)"
   cat > dns-records.txt <<DNS
