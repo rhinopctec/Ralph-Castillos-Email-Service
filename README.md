@@ -61,7 +61,8 @@ Cloudflare account and tries again every five minutes, for up to 14 days.
    *Send to a Worker*, `rhinomail-inbound`. From then on all mail for the domain comes to RhinoMail.
 
 Mail to an address that does not exist is refused, as usual. To see what happened to a message, run
-`docker logs rhinomail-inbound`, or open the Worker's logs in Cloudflare. Sending still needs a relay service (below).
+`docker logs rhinomail-inbound`, or open the Worker's logs in Cloudflare. If that log says it `cannot read the
+sender's address`, mail is still delivered, but without spam filtering; please report it. Sending still needs a relay service (below).
 
 ## Before using it on the internet
 
