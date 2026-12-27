@@ -9,6 +9,9 @@ Runs a complete email server on a Linux machine with Docker, using
 DKIM signing and blocking of password guessing. Read mail in a browser with
 [Roundcube](https://roundcube.net) webmail, or in Outlook, Thunderbird or on a phone.
 
+**Setting it up for real mail?** Follow the [complete setup guide](docs/cloudflare-smtp2go-setup.md): receiving through Cloudflare
+and sending through SMTP2GO, without opening any ports.
+
 ## Quick start
 
 On a Linux server with Docker, as root:
