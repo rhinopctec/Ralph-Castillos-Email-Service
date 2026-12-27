@@ -35,12 +35,12 @@ def send(token, to=email, extra=b"", via="cloudflare-email.net"):
     return result
 
 
-def find(token, wait=60, folder="INBOX"):
+def find(token, wait=60):
     end = time.time() + wait
     while time.time() < end:
         with imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=tls) as box:
             box.login(email, password)
-            box.select(folder)
+            box.select("INBOX")
             ids = box.search(None, "SUBJECT", f'"{token}"')[1][0].split()
             if ids:
                 assert len(ids) == 1, "delivered more than once"
@@ -75,7 +75,9 @@ assert f"{SENDER_HOST} [{SENDER_IP}]" in mail.split("by cloudflare-email.net")[0
 print("Mail is not lost if Cloudflare changes the line that names the sender's server")
 token = uuid.uuid4().hex
 assert send(token, via="mx.changed.example")[0] == 200
-assert find(token, 15) or find(token, 15, "Junk"), "never arrived"
+assert find(token, 30), "not in the inbox"
+status, text = send(uuid.uuid4().hex, "someone@example.net", via="mx.changed.example")
+assert "reject" in text.lower(), text
 
 print("A 20 MB message arrives")
 token = uuid.uuid4().hex

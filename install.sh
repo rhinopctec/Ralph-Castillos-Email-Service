@@ -423,6 +423,9 @@ if [ "$RHINOMAIL_INBOUND" = yes ]; then
   nets=${nets# }
   postconf -M '2525/inet=2525 inet n - n - - smtpd'
   postconf -P '2525/inet/syslog_name=postfix/inbound' "2525/inet/smtpd_authorized_xclient_hosts=${nets// /,}"
+  # The same without the spam filter, for when the sender's address cannot be read: the filter would take all mail for forged.
+  postconf -M '2526/inet=2526 inet n - n - - smtpd'
+  postconf -P '2526/inet/syslog_name=postfix/inbound-unfiltered' '2526/inet/smtpd_milters='
 fi
 PATCH
   fi
@@ -598,10 +601,10 @@ def real_sender(message):
     head = re.split(rb"\r?\n\r?\n", message, maxsplit=1)[0].decode("latin-1")
     head = re.sub(r"\r?\n[ \t]+", " ", head)
     line = re.search(r"^Received:(.*)$", head, re.I | re.M)
-    found = line and re.match(r"\s*from\s+(\S+)\s+\(([^)]*)\)\s+by\s+cloudflare-email\.\w+\s", line[1], re.I)
+    found = line and re.match(r"\s*from\s+(\S+)\s+(.*?)\s+by\s+\S*cloudflare\S*\s", line[1], re.I)
     if not found:
         return None
-    for part in re.split(r"[\s\[\]]+", found[2]):
+    for part in re.split(r"[\s()\[\]]+", found[2]):
         try:
             ip = ipaddress.ip_address(re.sub("^IPv6:", "", part, flags=re.I))
         except ValueError:
@@ -625,7 +628,9 @@ def verified_name(ip):
 def deliver(sender, recipient, message):
     message = re.sub(rb"\r\n|\r|\n", b"\r\n", message)
     source = real_sender(message)
-    with smtplib.SMTP("mailserver", 2525, local_hostname="rhinomail-inbound.internal", timeout=50) as smtp:
+    if not source:
+        print("WARNING: cannot read the sender's address from Cloudflare's Received line; delivering without the spam filter")
+    with smtplib.SMTP("mailserver", 2525 if source else 2526, local_hostname="rhinomail-inbound.internal", timeout=50) as smtp:
         smtp.ehlo()
         if source:
             helo, ip = source
@@ -635,8 +640,6 @@ def deliver(sender, recipient, message):
             if code != 220:
                 return code, text
             smtp.ehlo(helo)
-        else:
-            print("WARNING: no Cloudflare Received line, so the sender's address is unknown")
         for step in (lambda: smtp.mail(sender, ["BODY=8BITMIME"]), lambda: smtp.rcpt(recipient)):
             code, text = step()
             if code >= 300:
