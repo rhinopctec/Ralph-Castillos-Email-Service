@@ -98,7 +98,7 @@ jobs:
           "${run[@]}" "$node" npx --yes "$wrangler" deploy --dry-run --secrets-file secrets.json
           export SECRET=$(jq -r .SECRET worker/secrets.json)
           echo "SECRET=$SECRET" > worker/.dev.vars
-          "${run[@]}" -d --name worker "$node" npx --yes "$wrangler" dev --port 8787 --test-scheduled \
+          "${run[@]}" -d --name worker -v /etc/ssl/certs:/etc/ssl/certs:ro "$node" npx --yes "$wrangler" dev --port 8787 --test-scheduled \
             --var ENDPOINT:http://127.0.0.1:8896/
           timeout 90 bash -c 'until curl -s -o /dev/null http://127.0.0.1:8787/; do sleep 2; done'
           python3 tests/inbound_test.py admin@${{ matrix.domain }} test-only-password
