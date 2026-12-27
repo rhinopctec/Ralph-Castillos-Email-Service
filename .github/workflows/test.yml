@@ -19,11 +19,20 @@ jobs:
         include:
           - {case: default domain, domain: rhinopctec.pro}
           - {case: other domain, domain: example.test, settings: MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none}
+          - {case: upgrade, domain: rhinopctec.pro}
           - {case: with relay, domain: rhinopctec.pro, settings: "MAIL_RELAY=relay.example.test:587 RELAY_USER='a$b' RELAY_PASSWORD=secret"}
     env:
-      DIR: /root/docker/email-server
+      DIR: /root/docker/rhinomail
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions\/checkout\@v4
+        with:
+          fetch-depth: 0
+      - name: Start from the version before RhinoMail
+        if: matrix.case == 'upgrade'
+        run: |
+          git show 93309e884208dc464d82425982c7c0a450aec4a6:install.sh | sudo MAIL_PASSWORD=test-only-password bash
+          python3 tests\/mail_test.py admin\@rhinopctec.pro test-only-password
+          echo DIR=\/root\/docker\/email-server >> "\$GITHUB_ENV"
       - name: Install with one command
         run: cat install.sh | sudo MAIL_PASSWORD=test-only-password ${{ matrix.settings }} bash
       - name: Send and receive mail
@@ -35,35 +44,59 @@ jobs:
           sudo diff before $DIR/settings
           # A real update replaces the container, so do that here even when no newer image exists.
           sudo docker compose --project-directory $DIR up -d --force-recreate --wait
-          test "$(sudo docker exec mailserver hostname -f)" = mail.${{ matrix.domain }}
+          test "$(sudo docker exec rhinomail hostname -f)" = mail.${{ matrix.domain }}
       - name: Mail still works and old mail is kept
         run: python3 tests/mail_test.py admin@${{ matrix.domain }} test-only-password 2
       - name: Turn webmail on later
         if: matrix.case == 'other domain'
         run: |
-          if sudo docker inspect mail-webmail >/dev/null 2>&1; then exit 1; fi
+          if sudo docker inspect rhinomail-webmail >/dev/null 2>&1; then exit 1; fi
           cat install.sh | sudo WEBMAIL_PORT=8895 bash
       - name: Webmail signs in, sends mail and refuses a wrong password
         run: python3 tests/webmail_test.py http://127.0.0.1:8895 admin@${{ matrix.domain }} test-only-password
-      - name: Wrong passwords in webmail do not lock everybody out
+      - name: The extra mailboxes exist, only for the default domain
         run: |
-          sudo docker exec mail-webmail php -r '
+          list=$(sudo docker exec rhinomail setup email list)
+          echo "$list"
+          for user in support ralph; do
+            if [ ${{ matrix.domain }} = rhinopctec.pro ]; then grep -qF "$user@rhinopctec.pro" <<< "$list"
+            elif grep -qF "$user@" <<< "$list"; then exit 1; fi
+          done
+      - name: Webmail carries the RhinoMail name and logo
+        run: |
+          page=$(curl -fsS http:\/\/127.0.0.1:8895\/)
+          grep -o '<title>.*<\/title>' <<< "$page" | tee \/dev\/stderr | grep -q RhinoMail
+          logo=$(grep -oE 'src="[^"]*rhinomail.png[^"]*"' <<< "$page" | head -1 | cut -d'"' -f2)
+          icon=$(grep -oE 'href="[^"]*favicon.ico[^"]*"' <<< "$page" | head -1 | cut -d'"' -f2)
+          echo "$logo $icon"
+          curl -fsS "http:\/\/127.0.0.1:8895\/${logo#\/}" | cmp - branding\/logo-128.png
+          curl -fsS "http:\/\/127.0.0.1:8895\/${icon#\/}" | file - | tee \/dev\/stderr | grep -q '128x128'
+      - name: Wrong passwords ban an outsider but never lock everybody out of webmail
+        run: |
+          sudo docker exec rhinomail cat \/etc\/fail2ban\/jail.d\/docker-network.local
+          sudo docker exec rhinomail-webmail php -r '
             $c = stream_context_create(["ssl" => ["verify_peer" => false, "verify_peer_name" => false]]);
             for ($i = 0; $i < 8; $i++) {
-              $s = stream_socket_client("ssl://mailserver:993", $e, $m, 10, STREAM_CLIENT_CONNECT, $c); fgets($s);
-              fwrite($s, "a LOGIN admin@${{ matrix.domain }} wrong\r\n"); echo fgets($s); fclose($s);
+              $s = stream_socket_client("ssl:\/\/mailserver:993", $e, $m, 10, STREAM_CLIENT_CONNECT, $c); fgets($s);
+              fwrite($s, "a LOGIN admin@${{ matrix.domain }} wrong\\r\\n"); echo fgets($s); fclose($s);
             }'
+          # The machine's own address, unlike 127.0.0.1, looks like an outsider to the mail server.
+          me=$(hostname -I | cut -d' ' -f1)
+          for i in 1 2 3 4 5 6 7 8; do
+            curl -sk --max-time 5 "imaps:\/\/$me" -u admin@${{ matrix.domain }}:wrong || echo "attempt $i: curl exit $?"
+          done
           sleep 3
-          sudo docker exec mailserver sh -c 'grep Ignore /var/log/mail/fail2ban.log | tail -2'
-          test "$(sudo docker exec mailserver sh -c 'grep -c Ignore /var/log/mail/fail2ban.log')" -ge 6
-          python3 tests/webmail_test.py http://127.0.0.1:8895 admin@${{ matrix.domain }} test-only-password
+          banned=$(sudo docker exec rhinomail setup fail2ban)
+          echo "$banned"
+          grep -qF "$me" <<< "$banned"
+          python3 tests\/webmail_test.py http:\/\/127.0.0.1:8895 admin@${{ matrix.domain }} test-only-password
       - name: Relay settings reach the mail server
         if: matrix.case == 'with relay'
         run: |
-          sudo docker exec mailserver postconf -h relayhost | grep -Fx '[relay.example.test]:587'
-          sudo docker exec mailserver cat /etc/postfix/sasl_passwd | grep -F 'a$b:secret'
+          sudo docker exec rhinomail postconf -h relayhost | grep -Fx '[relay.example.test]:587'
+          sudo docker exec rhinomail cat /etc/postfix/sasl_passwd | grep -F 'a$b:secret'
       - name: A second copy in another folder is refused
         run: "! sudo MAIL_DIR=/root/second bash install.sh"
       - name: Mail server log
         if: failure()
-        run: sudo docker logs --tail 100 mailserver; sudo tail -n 60 $DIR/data/logs/rspamd.log; sudo docker logs --tail 60 mail-webmail
+        run: sudo docker logs --tail 100 rhinomail; sudo tail -n 60 $DIR/data/logs/rspamd.log; sudo docker logs --tail 60 rhinomail-webmail

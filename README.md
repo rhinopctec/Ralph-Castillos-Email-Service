@@ -1,4 +1,8 @@
-# Email server in one command
+<img src="branding/logo.png" alt="RhinoMail logo" width="128">
+
+# RhinoMail
+
+**Email server and webmail by RhinoPCTec** - installed with one command.
 
 Runs a complete email server on a Linux machine with Docker, using
 [docker-mailserver](https://github.com/docker-mailserver/docker-mailserver): sending, receiving, spam filtering,
@@ -10,19 +14,20 @@ DKIM signing and blocking of password guessing. Read mail in a browser with
 On a Linux server with Docker, as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/email-server/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | bash
 ```
 
-This sets up `mail.rhinopctec.pro` with the mailbox `admin@rhinopctec.pro` in `~/docker/email-server`, then prints the
-password, the mail app settings and the DNS records to add. Run it again to update; it keeps your mail and settings.
+This sets up `mail.rhinopctec.pro` in `~/docker/rhinomail` with the mailboxes `admin@`, `support@` and
+`ralph@rhinopctec.pro`, then prints their passwords, the mail app settings and the DNS records to add. Run it again to update; it keeps your mail and settings.
 
 With a trusted certificate (the domain must be on Cloudflare; the token needs "Edit zone DNS" for that domain only):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/email-server/main/install.sh | CF_API_TOKEN=... bash
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | CF_API_TOKEN=... bash
 ```
 
 For another domain, end the command with `| MAIL_HOST=mail.example.com MAIL_ADMIN=you@example.com bash`.
+Add `MAIL_USERS="one@example.com two@example.com"` for more mailboxes.
 
 The one-line command only works while this repository is public. If it is private, copy `install.sh` to the server and
 run `bash install.sh`, with any settings in front.
@@ -41,7 +46,7 @@ To use webmail from anywhere, publish it over HTTPS with a Cloudflare tunnel: ad
 1. **Port 25 must be open in both directions.** Many home and office internet providers block it. If outgoing port 25
    is blocked, use a relay service (below). If incoming is blocked, other servers cannot deliver to you.
 2. **Forward ports 25, 465, 587 and 993** from your router to the server if it is behind one.
-3. **Add the DNS records** from `~/docker/email-server/dns-records.txt`. Changing the MX record moves *all* mail for that
+3. **Add the DNS records** from `~/docker/rhinomail/dns-records.txt`. Changing the MX record moves *all* mail for that
    domain to this server.
 4. **Ask your provider for reverse DNS (PTR).** Without it, Gmail and Outlook often reject mail or mark it as spam.
 5. **Use a trusted certificate**, otherwise mail apps show a warning. Use `CF_API_TOKEN` as above, or without Cloudflare
@@ -50,7 +55,7 @@ To use webmail from anywhere, publish it over HTTPS with a Cloudflare tunnel: ad
 Sending through a relay service:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rhinopctec/email-server/main/install.sh | MAIL_RELAY=smtp.example.net:587 RELAY_USER=... RELAY_PASSWORD=... bash
+curl -fsSL https://raw.githubusercontent.com/rhinopctec/RhinoMail/main/install.sh | MAIL_RELAY=smtp.example.net:587 RELAY_USER=... RELAY_PASSWORD=... bash
 ```
 
 All settings are listed at the top of `install.sh`. They are remembered, so you only give one again to change it.
@@ -58,14 +63,14 @@ All settings are listed at the top of `install.sh`. They are remembered, so you 
 ## Everyday tasks
 
 ```bash
-docker exec -it mailserver setup email add someone@rhinopctec.pro       # new mailbox, asks for a password
-docker exec -it mailserver setup email update someone@rhinopctec.pro    # change a password
-docker exec -it mailserver setup alias add info@rhinopctec.pro admin@rhinopctec.pro
-docker exec -it mailserver setup help                                   # everything else
-docker logs --tail 100 mailserver                                       # what happened to a message
+docker exec -it rhinomail setup email add someone@rhinopctec.pro       # new mailbox, asks for a password
+docker exec -it rhinomail setup email update someone@rhinopctec.pro    # change a password
+docker exec -it rhinomail setup alias add info@rhinopctec.pro admin@rhinopctec.pro
+docker exec -it rhinomail setup help                                   # everything else
+docker logs --tail 100 rhinomail                                        # what happened to a message
 ```
 
-**Back up** the whole `~/docker/email-server` folder. It holds all mail, passwords and private keys, so keep the copy private.
+**Back up** the whole `~/docker/rhinomail` folder. It holds all mail, passwords and private keys, so keep the copy private.
 
 ## Tests
 
