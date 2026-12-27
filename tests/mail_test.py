@@ -1,4 +1,4 @@
-"""Sends and reads real mail on a freshly installed server.  Usage: mail_test.py EMAIL PASSWORD"""
+"""Sends and reads real mail on a freshly installed server.  Usage: mail_test.py EMAIL PASSWORD [MESSAGES_ALREADY_THERE]"""
 import imaplib, smtplib, ssl, sys, time, uuid
 
 email, password = sys.argv[1:3]
@@ -35,6 +35,13 @@ def find(token, wait=90):
 token = uuid.uuid4().hex
 message = f"From: {email}\r\nTo: {email}\r\nSubject: test {token}\r\n\r\nHello\r\n"
 
+if len(sys.argv) > 3:
+    print("Mail from before the update is still there")
+    with imaplib.IMAP4_SSL(HOST, 993, ssl_context=tls) as box:
+        box.login(email, password)
+        count = int(box.select("INBOX")[1][0])
+    assert count >= int(sys.argv[3]), f"only {count} messages left"
+
 print("Send and receive")
 with smtp() as s:
     s.login(email, password)
@@ -43,7 +50,16 @@ received = find(token)
 assert "Hello" in received
 
 print("Outgoing mail is DKIM signed")
-assert "DKIM-Signature:" in received, received
+# A new install loads its signing key a few seconds after the installer ends.
+deadline = time.time() + 30
+while "DKIM-Signature:" not in received:
+    assert time.time() < deadline, received
+    time.sleep(3)
+    again = uuid.uuid4().hex
+    with smtp() as s:
+        s.login(email, password)
+        s.sendmail(email, email, message.replace(token, again))
+    received = find(again)
 
 print("Postmaster address delivers")
 token2 = uuid.uuid4().hex
