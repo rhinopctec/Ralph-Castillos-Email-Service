@@ -1,0 +1,23 @@
+name: test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh
+      - name: Install with one command
+        run: sudo MAIL_PASSWORD=test-only-password bash install.sh mail.example.test admin@example.test
+      - name: Send and receive mail
+        run: python3 tests/mail_test.py admin@example.test test-only-password
+      - name: Install again and update, mail must still work
+        run: |
+          sudo bash install.sh mail.example.test admin@example.test
+          sudo bash install.sh
+          python3 tests/mail_test.py admin@example.test test-only-password
+      - name: Mail server log
+        if: failure()
+        run: sudo docker logs --tail 200 mailserver
