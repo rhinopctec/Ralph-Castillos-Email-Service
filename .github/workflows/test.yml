@@ -23,7 +23,7 @@ jobs:
              settings: 'MAIL_HOST=mail.example.test MAIL_ADMIN=admin@example.test WEBMAIL_PORT=none MAIL_BRAND="Someone''s Mail" MAIL_LOGO=https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/tests/other-logo.png'}
           - {case: from RhinoMail, domain: ralphcastillo.com}
           - {case: with relay, domain: ralphcastillo.com, settings: "MAIL_RELAY=relay.example.test:587 RELAY_USER='a$b' RELAY_PASSWORD=secret"}
-          - {case: through Cloudflare, domain: ralphcastillo.com, settings: MAIL_INBOUND=rhinomail-inbound.ralphcastillo.com}
+          - {case: through Cloudflare, domain: ralphcastillo.com, settings: 'MAIL_INBOUND=rhinomail-inbound.ralphcastillo.com MAIL_FORWARD="admin@ralphcastillo.com=copy@example.net admin@ralphcastillo.com=second@example.net"'}
     env:
       DIR: /root/docker/rhinomail
     steps:
@@ -44,7 +44,7 @@ jobs:
       - name: Switching from RhinoMail keeps the settings, the Worker's secret and its name
         if: matrix.case == 'from RhinoMail'
         run: |
-          sudo diff rhinomail-settings $DIR/settings
+          sudo grep -v ^forward= $DIR/settings | diff rhinomail-settings -
           sudo cat $DIR/data/inbound/worker/secrets.json | sha256sum | diff rhinomail-secret -
           test "$(sudo jq -r .name $DIR/data/inbound/worker/wrangler.json)" = rhinomail-inbound-ralphcastillo-com
       - name: Send and receive mail
@@ -133,6 +133,12 @@ jobs:
       - name: Cloudflare route log
         if: always() && matrix.case == 'through Cloudflare'
         run: docker logs --tail 80 worker || true; sudo docker logs --tail 40 rhinomail-inbound; sudo docker exec rhinomail postconf -P '2525/inet/*'
+      - name: Wrong forwarding settings are refused
+        if: matrix.case == 'through Cloudflare'
+        run: |
+          for bad in admin@${{ matrix.domain }} someone@example.net=copy@example.net "admin@${{ matrix.domain }}=ralph@${{ matrix.domain }}" 'a@b.c="x"@d.e'; do
+            if sudo MAIL_FORWARD="$bad" bash install.sh; then exit 1; fi
+          done
       - name: Relay settings reach the mail server
         if: matrix.case == 'with relay'
         run: |
